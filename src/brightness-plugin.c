@@ -287,8 +287,8 @@ make_step_button (PluginData *pd,
   gtk_button_set_relief (GTK_BUTTON (button), GTK_RELIEF_NONE);
   gtk_widget_set_focus_on_click (button, FALSE);
 
-  image = gtk_image_new_from_icon_name (icon_name, GTK_ICON_SIZE_MENU);
-  gtk_image_set_pixel_size (GTK_IMAGE (image), 12);
+  image = gtk_image_new_from_resource (icon_name);
+  gtk_image_set_pixel_size (GTK_IMAGE (image), 18);
   gtk_button_set_image (GTK_BUTTON (button), image);
 
   gtk_widget_set_tooltip_text (button, tooltip);
@@ -359,12 +359,12 @@ build_rows (PluginData *pd,
         gtk_size_group_add_widget (pd->groups[0], name_label);
       }
 
-      button = make_step_button (pd, row, -5, "go-bottom-symbolic",
+      button = make_step_button (pd, row, -5, "/org/xfce/brightness/icons/minus-5.png",
                                  "Decrease brightness by 5%");
       gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
       gtk_size_group_add_widget (pd->groups[1], button);
 
-      button = make_step_button (pd, row, -1, "go-down-symbolic",
+      button = make_step_button (pd, row, -1, "/org/xfce/brightness/icons/minus-1.png",
                                  "Decrease brightness by 1%");
       gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
       gtk_size_group_add_widget (pd->groups[2], button);
@@ -378,12 +378,12 @@ build_rows (PluginData *pd,
       gtk_box_pack_start (GTK_BOX (hbox), row->label, TRUE, TRUE, 0);
       gtk_size_group_add_widget (pd->groups[3], row->label);
 
-      button = make_step_button (pd, row, 1, "go-up-symbolic",
+      button = make_step_button (pd, row, 1, "/org/xfce/brightness/icons/plus-1.png",
                                  "Increase brightness by 1%");
       gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
       gtk_size_group_add_widget (pd->groups[4], button);
 
-      button = make_step_button (pd, row, 5, "go-top-symbolic",
+      button = make_step_button (pd, row, 5, "/org/xfce/brightness/icons/plus-5.png",
                                  "Increase brightness by 5%");
       gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
       gtk_size_group_add_widget (pd->groups[5], button);

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/org/xfce/brightness/icons">
+    <file>minus-5.png</file>
+    <file>minus-1.png</file>
+    <file>plus-1.png</file>
+    <file>plus-5.png</file>
+  </gresource>
+</gresources>
