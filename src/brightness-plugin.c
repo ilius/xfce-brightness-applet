@@ -3,6 +3,7 @@
 #endif
 
 #include <gtk/gtk.h>
+#include <glib/gstdio.h>
 #include <libxfce4panel/libxfce4panel.h>
 #include <libxfce4util/libxfce4util.h>
 
@@ -50,6 +51,7 @@ typedef struct _PluginData
   GPtrArray       *rows;
   GHashTable      *persisted;
   GHashTable      *known_monitors;
+  gchar           *state_path;
   GdkDisplay      *display;
   guint            sync_timeout;
   guint            startup_timer;
@@ -63,6 +65,8 @@ PluginData;
 static void apply_brightness (const gchar *name, gint value);
 static void sync_monitors (PluginData *pd, gboolean apply_all);
 static void position_popup (PluginData *pd);
+static void save_persisted (PluginData *pd);
+static gboolean reload_shared (PluginData *pd);
 
 static void
 monitor_info_free (gpointer data)
@@ -320,6 +324,7 @@ set_brightness (PluginData *pd,
 
   g_hash_table_insert (pd->persisted, g_strdup (row->name),
                        GINT_TO_POINTER (value));
+  save_persisted (pd);
 
   text = g_strdup_printf ("%d%%", value);
   gtk_label_set_text (GTK_LABEL (row->label), text);
@@ -552,15 +557,21 @@ static gboolean
 startup_sync_cb (gpointer data)
 {
   PluginData *pd = data;
+  gboolean changed;
 
-  pd->startup_attempts++;
-  sync_monitors (pd, TRUE);
+  changed = reload_shared (pd);
 
-  if (pd->startup_attempts >= 60)
+  if (changed && gtk_widget_get_visible (pd->popup))
     {
-      pd->startup_timer = 0;
-      return G_SOURCE_REMOVE;
+      build_rows (pd, pd->persisted);
+      gtk_widget_show_all (pd->popup);
+      position_popup (pd);
     }
+
+  sync_monitors (pd, pd->startup_attempts < 60);
+
+  if (pd->startup_attempts < 60)
+    pd->startup_attempts++;
 
   return G_SOURCE_CONTINUE;
 }
@@ -577,7 +588,7 @@ on_display_monitor_changed (GdkDisplay *display,
 }
 
 static void
-load_persisted (PluginData *pd)
+load_legacy_persisted (PluginData *pd)
 {
   gchar *file;
   XfceRc *rc;
@@ -615,34 +626,114 @@ load_persisted (PluginData *pd)
   xfce_rc_close (rc);
 }
 
+static gchar *
+state_file_path (void)
+{
+  gchar *dir;
+  gchar *path;
+
+  dir = g_build_filename (g_get_user_config_dir (), "xfce4",
+                          "brightness-applet", NULL);
+  g_mkdir_with_parents (dir, 0700);
+
+  path = g_build_filename (dir, "state.rc", NULL);
+  g_free (dir);
+
+  return path;
+}
+
+static gboolean
+reload_shared (PluginData *pd)
+{
+  GHashTable *fresh;
+  GKeyFile *keyfile;
+  gboolean changed = FALSE;
+
+  fresh = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  keyfile = g_key_file_new ();
+
+  if (g_key_file_load_from_file (keyfile, pd->state_path,
+                                 G_KEY_FILE_NONE, NULL))
+    {
+      gsize n_groups = 0;
+      gchar **groups = g_key_file_get_groups (keyfile, &n_groups);
+      gsize i;
+
+      for (i = 0; i < n_groups; i++)
+        {
+          if (g_key_file_has_key (keyfile, groups[i], "brightness", NULL))
+            {
+              gint value = g_key_file_get_integer (keyfile, groups[i],
+                                                   "brightness", NULL);
+
+              g_hash_table_insert (fresh, g_strdup (groups[i]),
+                                   GINT_TO_POINTER (value));
+            }
+        }
+
+      g_strfreev (groups);
+    }
+
+  g_key_file_free (keyfile);
+
+  if (g_hash_table_size (fresh) != g_hash_table_size (pd->persisted))
+    {
+      changed = TRUE;
+    }
+  else
+    {
+      GHashTableIter iter;
+      gpointer key, value;
+
+      g_hash_table_iter_init (&iter, fresh);
+
+      while (g_hash_table_iter_next (&iter, &key, &value))
+        {
+          gpointer old = g_hash_table_lookup (pd->persisted, key);
+
+          if (old == NULL || GPOINTER_TO_INT (old) != GPOINTER_TO_INT (value))
+            {
+              changed = TRUE;
+              break;
+            }
+        }
+    }
+
+  if (changed)
+    {
+      g_hash_table_destroy (pd->persisted);
+      pd->persisted = fresh;
+    }
+  else
+    {
+      g_hash_table_destroy (fresh);
+    }
+
+  return changed;
+}
+
 static void
 save_persisted (PluginData *pd)
 {
-  gchar *file;
-  XfceRc *rc;
+  GKeyFile *keyfile;
   GHashTableIter iter;
   gpointer key, value;
+  gchar *data;
+  gsize length;
 
-  file = xfce_panel_plugin_save_location (pd->plugin, TRUE);
-
-  if (file == NULL)
-    return;
-
-  rc = xfce_rc_simple_open (file, FALSE);
-  g_free (file);
-
-  if (rc == NULL)
-    return;
-
+  keyfile = g_key_file_new ();
   g_hash_table_iter_init (&iter, pd->persisted);
 
   while (g_hash_table_iter_next (&iter, &key, &value))
     {
-      xfce_rc_set_group (rc, key);
-      xfce_rc_write_int_entry (rc, "brightness", GPOINTER_TO_INT (value));
+      g_key_file_set_integer (keyfile, key, "brightness",
+                              GPOINTER_TO_INT (value));
     }
 
-  xfce_rc_close (rc);
+  data = g_key_file_to_data (keyfile, &length, NULL);
+  g_file_set_contents (pd->state_path, data, length, NULL);
+  g_free (data);
+  g_key_file_free (keyfile);
 }
 
 static void
@@ -755,7 +846,9 @@ position_popup (PluginData *pd)
 static void
 show_popup (PluginData *pd)
 {
+  reload_shared (pd);
   sync_monitors (pd, FALSE);
+  build_rows (pd, pd->persisted);
 
   gtk_widget_show_all (pd->popup);
   position_popup (pd);
@@ -940,6 +1033,8 @@ plugin_data_free (gpointer data)
   if (pd->known_monitors != NULL)
     g_hash_table_destroy (pd->known_monitors);
 
+  g_free (pd->state_path);
+
   for (i = 0; i < G_N_ELEMENTS (pd->groups); i++)
     {
       if (pd->groups[i] != NULL)
@@ -1024,8 +1119,17 @@ brightness_construct (XfcePanelPlugin *plugin)
 
   pd->known_monitors = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
   pd->display = gtk_widget_get_display (GTK_WIDGET (plugin));
+  pd->state_path = state_file_path ();
 
-  load_persisted (pd);
+  if (!g_file_test (pd->state_path, G_FILE_TEST_EXISTS))
+    {
+      load_legacy_persisted (pd);
+
+      if (g_hash_table_size (pd->persisted) > 0)
+        save_persisted (pd);
+    }
+
+  reload_shared (pd);
   sync_monitors (pd, TRUE);
 
   pd->startup_timer = g_timeout_add (1000, startup_sync_cb, pd);

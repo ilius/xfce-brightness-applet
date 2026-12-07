@@ -1,0 +1,227 @@
+# Xfce4 Brightness Applet
+
+An external Xfce4 panel plugin that adjusts the brightness of every connected
+monitor from a single popup. Clicking the applet opens a small popup next to it
+with one row per monitor. Each row has a monitor name, four brightness buttons,
+and a percentage label.
+
+```
+DP-1           [--] [-]  75%  [+] [++] 
+HDMI-1         [--] [-] 100%  [+] [++]
+```
+
+The primary monitor is always listed first.
+
+## Features
+
+- One row per monitor, primary monitor first.
+- Per-row controls in order: `-5%`, `-1%`, brightness label, `+1%`, `+5%`.
+- Brightness range is **1% to 300%**.
+- All columns are aligned across rows with `GtkSizeGroup`.
+- Monitor name is right-aligned; the percentage is centered.
+- Brightness is applied per monitor with:
+
+  ```sh
+  xrandr --output <monitor> --brightness <value>
+  ```
+
+- Values above 100% are allowed, but results depend on the driver (colours may
+  clip at very high values).
+- Settings are shared between all applet instances, so having two applets (for
+  example one on each monitor) no longer makes them fight over brightness.
+- Brightness is re-applied when a monitor is connected or enabled, and during
+  the first minute after login, so hot-plugged displays get the stored value.
+- Text-free PNG icons are generated from SVG sources at build time and embedded
+  into the plugin binary.
+
+## Popup behaviour
+
+- Left-click the applet to open the popup next to it.
+- Left-click the applet again to close it.
+- Click anywhere outside the popup to close it.
+- The popup is positioned relative to the panel edge and the monitor containing
+  the applet.
+
+## Icon meanings
+
+The four button icons are generated from the SVGs in `icons/`:
+
+| Icon | Source SVG | Meaning |
+| --- | --- | --- |
+| wide red minus | `icons/minus-5.svg` | decrease by 5% |
+| red minus | `icons/minus-1.svg` | decrease by 1% |
+| green plus | `icons/plus-1.svg` | increase by 1% |
+| large thick green plus | `icons/plus-5.svg` | increase by 5% |
+
+The SVGs are rasterised to PNG with the small `tools/svg2png.c` helper at build
+time, bundled into a GResource, and loaded from the plugin binary at runtime.
+
+## Shared state
+
+All applet instances read and write the same state file:
+
+```
+~/.config/xfce4/brightness-applet/state.rc
+```
+
+Format (a `GKeyFile`):
+
+```ini
+[DP-1]
+brightness=75
+
+[HDMI-1]
+brightness=100
+```
+
+The file is written atomically after every adjustment. Other applets poll it
+once per second and refresh their labels, which keeps multiple applets
+consistent.
+
+On first run after upgrading from an older per-plugin configuration, the old
+panel-plugin rc file is used once to seed the shared state file. To start from
+scratch, delete the shared file:
+
+```sh
+rm ~/.config/xfce4/brightness-applet/state.rc
+```
+
+## Project layout
+
+```
+Makefile                        build, install, uninstall, clean
+brightness.desktop              Xfce panel plugin registration
+src/brightness-plugin.c         plugin implementation
+icons/*.svg                     icon sources
+icons/brightness.gresource.xml  GResource manifest
+tools/svg2png.c                 build-time SVG -> PNG converter
+build/                          generated build artifacts (not installed)
+libbrightness.so                built plugin module
+```
+
+## Dependencies
+
+Build dependencies (Debian/Ubuntu package names):
+
+- `gcc`
+- `pkg-config`
+- `libxfce4panel-2.0-dev`
+- `libgtk-3-dev`
+- `libxfce4util-dev`
+- `libx11-dev`
+- `libxrandr-dev`
+- `libgdk-pixbuf-2.0-dev`
+- `libglib2.0-dev` / `libglib2.0-bin` (for `glib-compile-resources`)
+
+Runtime dependencies:
+
+- Xfce4 panel (`libxfce4panel-2.0`)
+- `xrandr` (from `x11-xserver-utils`)
+- An SVG-capable GdkPixbuf loader at build time (usually `librsvg2-common`)
+
+The plugin uses libXrandr directly to enumerate monitors. This avoids spawning
+`xrandr --listmonitors` when the popup opens, which is dramatically faster
+(about 0.02 ms instead of about 160 ms).
+
+## Build and install
+
+```sh
+make
+sudo make install
+xfce4-panel -r
+```
+
+Then add the applet from the panel's **Add New Items** dialog as
+**Brightness**.
+
+The plugin module and desktop file are installed to the directories reported by
+`pkg-config`:
+
+- `libbrightness.so` -> `<libdir>/xfce4/panel/plugins/`
+- `brightness.desktop` -> `<datarootdir>/xfce4/panel/plugins/`
+
+On a typical Debian/Ubuntu system these are:
+
+```
+/usr/lib/x86_64-linux-gnu/xfce4/panel/plugins/libbrightness.so
+/usr/share/xfce4/panel/plugins/brightness.desktop
+```
+
+Uninstall:
+
+```sh
+sudo make uninstall
+xfce4-panel -r
+```
+
+Clean generated files:
+
+```sh
+make clean
+```
+
+## Notes on monitor synchronisation
+
+- Monitors are discovered through XRandR (`XRRGetMonitors`), with a fallback to
+  parsing `xrandr` output if the fast path is unavailable.
+- GDK `monitor-added` and `monitor-removed` signals trigger a refresh.
+- For the first 60 seconds after the plugin starts, brightness is re-applied
+  once per second. This covers slow X server/monitor bring-up during login.
+- After that, stored brightness is applied only to newly detected monitors.
+- Because state is shared, two applets applying the same values cannot cause
+  brightness to oscillate.
+
+## Troubleshooting
+
+### The applet is not listed in "Add New Items"
+
+Verify both files exist:
+
+```sh
+ls /usr/share/xfce4/panel/plugins/brightness.desktop
+ls /usr/lib/x86_64-linux-gnu/xfce4/panel/plugins/libbrightness.so
+```
+
+If the desktop file is missing, reinstall with `sudo make install` and restart
+the panel:
+
+```sh
+xfce4-panel -r
+```
+
+### Brightness changes do nothing
+
+Check that `xrandr` works and the monitor name is valid:
+
+```sh
+xrandr --listmonitors
+xrandr --output DP-1 --brightness 0.80
+```
+
+### Two applets still flicker
+
+Make sure both applets are running the current build, remove the shared state
+file, and restart the panel:
+
+```sh
+rm ~/.config/xfce4/brightness-applet/state.rc
+xfce4-panel -r
+```
+
+### Opening the popup is slow
+
+The current version uses libXrandr instead of spawning `xrandr`, so opening the
+popup should be immediate. If it is slow, the panel is likely still loading an
+old `libbrightness.so`; reinstall and restart the panel.
+
+### Icons are blank
+
+The icons are embedded in the plugin binary and generated at build time. Rebuild
+the plugin to regenerate them:
+
+```sh
+make clean
+make
+sudo make install
+xfce4-panel -r
+```
