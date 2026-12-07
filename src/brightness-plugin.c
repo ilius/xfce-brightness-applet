@@ -42,6 +42,19 @@ MonitorInfo;
 
 typedef struct
 {
+  gint small_increment;
+  gint big_increment;
+  gint default_brightness;
+}
+MonitorIncrements;
+
+static GHashTable *monitor_increments = NULL;
+static GHashTable *config_sections = NULL;
+static gint default_small_increment = 1;
+static gint default_big_increment = 5;
+
+typedef struct
+{
   gchar     *name;
   gint       brightness;
   GtkWidget *label;
@@ -85,6 +98,11 @@ static void save_persisted (PluginData *pd);
 static gboolean reload_shared (PluginData *pd);
 static void load_config (void);
 static void maybe_warn_config (PluginData *pd);
+static gchar *config_file_path (void);
+static void on_reset_all_clicked (GtkButton *button, gpointer user_data);
+static void on_open_config_clicked (GtkButton *button, gpointer user_data);
+static void ensure_monitor_sections (GPtrArray *monitors);
+static void ensure_config (void);
 
 static void
 monitor_info_free (gpointer data)
@@ -372,6 +390,7 @@ on_step_clicked (GtkButton *button,
 
   (void) button;
 
+  ensure_config ();
   maybe_warn_config (step->pd);
   set_brightness (step->pd, step->row, step->row->brightness + step->delta);
 }
@@ -437,6 +456,74 @@ clear_rows (PluginData *pd)
 }
 
 static void
+on_reset_all_clicked (GtkButton *button,
+                      gpointer   user_data)
+{
+  PluginData *pd = user_data;
+  guint i;
+
+  (void) button;
+
+  ensure_config ();
+  maybe_warn_config (pd);
+
+  if (pd->rows == NULL)
+    return;
+
+  for (i = 0; i < pd->rows->len; i++)
+    {
+      MonitorRow *row = g_ptr_array_index (pd->rows, i);
+      MonitorIncrements *inc;
+      gint target = 100;
+
+      inc = monitor_increments != NULL
+            ? g_hash_table_lookup (monitor_increments, row->name)
+            : NULL;
+
+      if (inc != NULL)
+        target = inc->default_brightness;
+
+      set_brightness (pd, row, target);
+    }
+}
+
+static void
+on_open_config_clicked (GtkButton *button,
+                        gpointer   user_data)
+{
+  gchar *path;
+  gchar *uri;
+  GError *error = NULL;
+
+  (void) button;
+  (void) user_data;
+
+  ensure_config ();
+  path = config_file_path ();
+  uri = g_filename_to_uri (path, NULL, NULL);
+
+  if (uri != NULL)
+    {
+      if (!g_app_info_launch_default_for_uri (uri, NULL, &error))
+        {
+          gchar *argv[3];
+
+          argv[0] = "xdg-open";
+          argv[1] = path;
+          argv[2] = NULL;
+          g_spawn_async (NULL, argv, NULL, G_SPAWN_SEARCH_PATH,
+                         NULL, NULL, NULL, NULL);
+
+          g_clear_error (&error);
+        }
+
+      g_free (uri);
+    }
+
+  g_free (path);
+}
+
+static void
 order_monitors_for_display (PluginData *pd,
                             GPtrArray  *monitors)
 {
@@ -491,14 +578,46 @@ order_monitors_for_display (PluginData *pd,
     }
 }
 
+static GtkWidget *
+create_action_row (PluginData *pd)
+{
+  GtkWidget *actions;
+  GtkWidget *reset_button;
+  GtkWidget *config_button;
+
+  actions = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 4);
+  gtk_widget_set_margin_top (actions, pd->popup_above ? 0 : 6);
+  gtk_widget_set_margin_bottom (actions, pd->popup_above ? 6 : 0);
+  gtk_box_set_homogeneous (GTK_BOX (actions), TRUE);
+
+  reset_button = gtk_button_new_with_label ("Reset all");
+  config_button = gtk_button_new_with_label ("Open config");
+
+  gtk_box_pack_start (GTK_BOX (actions), reset_button, TRUE, TRUE, 0);
+  gtk_box_pack_start (GTK_BOX (actions), config_button, TRUE, TRUE, 0);
+
+  g_signal_connect (reset_button, "clicked",
+                    G_CALLBACK (on_reset_all_clicked), pd);
+  g_signal_connect (config_button, "clicked",
+                    G_CALLBACK (on_open_config_clicked), pd);
+
+  return actions;
+}
+
 static void
 build_rows (PluginData *pd,
             GHashTable *brightness)
 {
   GPtrArray *monitors;
+  GtkWidget *actions;
   guint i;
 
   clear_rows (pd);
+
+  actions = create_action_row (pd);
+
+  if (pd->popup_above)
+    gtk_box_pack_start (GTK_BOX (pd->content), actions, FALSE, FALSE, 0);
 
   pd->rows = g_ptr_array_new_with_free_func (monitor_row_free);
   monitors = detect_monitors ();
@@ -508,15 +627,29 @@ build_rows (PluginData *pd,
     {
       MonitorInfo *mon = g_ptr_array_index (monitors, i);
       MonitorRow *row = g_new0 (MonitorRow, 1);
+      MonitorIncrements *increments;
       GtkWidget *hbox;
       GtkWidget *button;
       gpointer stored;
       gchar *text;
+      gchar *tooltip;
+      gint small_increment;
+      gint big_increment;
 
       row->name = g_strdup (mon->name);
       stored = g_hash_table_lookup (brightness, row->name);
       row->brightness = stored != NULL ? GPOINTER_TO_INT (stored) : 100;
       row->brightness = CLAMP (row->brightness, min_brightness_percent, max_brightness_percent);
+
+      increments = monitor_increments != NULL
+                   ? g_hash_table_lookup (monitor_increments, row->name)
+                   : NULL;
+      small_increment = increments != NULL
+                        ? increments->small_increment
+                        : default_small_increment;
+      big_increment = increments != NULL
+                      ? increments->big_increment
+                      : default_big_increment;
 
       hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
 
@@ -530,13 +663,19 @@ build_rows (PluginData *pd,
         gtk_size_group_add_widget (pd->groups[0], name_label);
       }
 
-      button = make_step_button (pd, row, -5, "/org/xfce/brightness/icons/minus-5.png",
-                                 "Decrease brightness by 5%");
+      tooltip = g_strdup_printf ("Decrease brightness by %d%%", big_increment);
+      button = make_step_button (pd, row, -big_increment,
+                                 "/org/xfce/brightness/icons/minus-5.png",
+                                 tooltip);
+      g_free (tooltip);
       gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
       gtk_size_group_add_widget (pd->groups[1], button);
 
-      button = make_step_button (pd, row, -1, "/org/xfce/brightness/icons/minus-1.png",
-                                 "Decrease brightness by 1%");
+      tooltip = g_strdup_printf ("Decrease brightness by %d%%", small_increment);
+      button = make_step_button (pd, row, -small_increment,
+                                 "/org/xfce/brightness/icons/minus-1.png",
+                                 tooltip);
+      g_free (tooltip);
       gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
       gtk_size_group_add_widget (pd->groups[2], button);
 
@@ -549,13 +688,19 @@ build_rows (PluginData *pd,
       gtk_box_pack_start (GTK_BOX (hbox), row->label, TRUE, TRUE, 0);
       gtk_size_group_add_widget (pd->groups[3], row->label);
 
-      button = make_step_button (pd, row, 1, "/org/xfce/brightness/icons/plus-1.png",
-                                 "Increase brightness by 1%");
+      tooltip = g_strdup_printf ("Increase brightness by %d%%", small_increment);
+      button = make_step_button (pd, row, small_increment,
+                                 "/org/xfce/brightness/icons/plus-1.png",
+                                 tooltip);
+      g_free (tooltip);
       gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
       gtk_size_group_add_widget (pd->groups[4], button);
 
-      button = make_step_button (pd, row, 5, "/org/xfce/brightness/icons/plus-5.png",
-                                 "Increase brightness by 5%");
+      tooltip = g_strdup_printf ("Increase brightness by %d%%", big_increment);
+      button = make_step_button (pd, row, big_increment,
+                                 "/org/xfce/brightness/icons/plus-5.png",
+                                 tooltip);
+      g_free (tooltip);
       gtk_box_pack_start (GTK_BOX (hbox), button, FALSE, FALSE, 0);
       gtk_size_group_add_widget (pd->groups[5], button);
 
@@ -565,6 +710,9 @@ build_rows (PluginData *pd,
     }
 
   g_ptr_array_free (monitors, TRUE);
+
+  if (!pd->popup_above)
+    gtk_box_pack_start (GTK_BOX (pd->content), actions, FALSE, FALSE, 0);
 }
 
 static void
@@ -801,6 +949,11 @@ load_config (void)
   gboolean max_invalid = FALSE;
   gboolean modified = FALSE;
   gint64 mtime;
+  GHashTable *increments;
+  GHashTable *sections;
+  gchar *section = NULL;
+  gint default_small = 1;
+  gint default_big = 5;
 
   path = config_file_path ();
 
@@ -814,6 +967,9 @@ load_config (void)
       config_warning_shown = FALSE;
     }
 
+  increments = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+  sections = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+
   if (g_file_get_contents (path, &contents, NULL, NULL))
     {
       gchar **lines = g_strsplit (contents, "\n", -1);
@@ -826,7 +982,9 @@ load_config (void)
           gchar *equals;
           gchar *key;
           gchar *value_string;
+          gchar *close;
           gdouble parsed;
+          gint increment;
 
           if (*line == '\0' || *line == '#')
             continue;
@@ -835,6 +993,32 @@ load_config (void)
 
           if (comment != NULL)
             *comment = '\0';
+
+          line = g_strstrip (line);
+
+          if (*line == '\0')
+            continue;
+
+          if (*line == '[')
+            {
+              close = strchr (line, ']');
+
+              if (close != NULL)
+                {
+                  gchar *name;
+
+                  *close = '\0';
+                  name = g_strstrip (line + 1);
+
+                  g_free (section);
+                  section = (*name != '\0') ? g_strdup (name) : NULL;
+
+                  if (section != NULL)
+                    g_hash_table_add (sections, g_strdup (section));
+                }
+
+              continue;
+            }
 
           equals = strchr (line, '=');
 
@@ -845,29 +1029,74 @@ load_config (void)
           key = g_strstrip (line);
           value_string = g_strstrip (equals + 1);
           parsed = g_ascii_strtod (value_string, NULL);
+          increment = (gint) parsed;
 
-          if (g_strcmp0 (key, "min_brightness") == 0)
+          if (section == NULL)
             {
-              if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+              if (g_strcmp0 (key, "min_brightness") == 0)
                 {
-                  min_invalid = TRUE;
-                  invalid_min = parsed;
+                  if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+                    {
+                      min_invalid = TRUE;
+                      invalid_min = parsed;
+                    }
+                  else
+                    {
+                      min_value = parsed;
+                    }
                 }
-              else
+              else if (g_strcmp0 (key, "max_brightness") == 0)
                 {
-                  min_value = parsed;
+                  if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+                    {
+                      max_invalid = TRUE;
+                      invalid_max = parsed;
+                    }
+                  else
+                    {
+                      max_value = parsed;
+                    }
+                }
+              else if (g_strcmp0 (key, "small_increment") == 0)
+                {
+                  if (increment > 0)
+                    default_small = increment;
+                }
+              else if (g_strcmp0 (key, "big_increment") == 0)
+                {
+                  if (increment > 0)
+                    default_big = increment;
                 }
             }
-          else if (g_strcmp0 (key, "max_brightness") == 0)
+          else
             {
-              if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+              MonitorIncrements *inc;
+
+              inc = g_hash_table_lookup (increments, section);
+
+              if (inc == NULL)
                 {
-                  max_invalid = TRUE;
-                  invalid_max = parsed;
+                  inc = g_new0 (MonitorIncrements, 1);
+                  inc->small_increment = default_small;
+                  inc->big_increment = default_big;
+                  inc->default_brightness = 100;
+                  g_hash_table_insert (increments, g_strdup (section), inc);
                 }
-              else
+
+              if (g_strcmp0 (key, "small_increment") == 0)
                 {
-                  max_value = parsed;
+                  if (increment > 0)
+                    inc->small_increment = increment;
+                }
+              else if (g_strcmp0 (key, "big_increment") == 0)
+                {
+                  if (increment > 0)
+                    inc->big_increment = increment;
+                }
+              else if (g_strcmp0 (key, "default_brightness") == 0)
+                {
+                  if (increment >= CONFIG_VALUE_MIN && increment <= CONFIG_VALUE_MAX)
+                    inc->default_brightness = increment;
                 }
             }
         }
@@ -875,13 +1104,19 @@ load_config (void)
       g_strfreev (lines);
       g_free (contents);
     }
-  else
-    {
-      g_file_set_contents (path,
-                           "min_brightness = 10\nmax_brightness = 300\n",
-                           -1, NULL);
-      config_mtime = config_file_mtime (path);
-    }
+
+  g_free (section);
+
+  if (monitor_increments != NULL)
+    g_hash_table_destroy (monitor_increments);
+
+  if (config_sections != NULL)
+    g_hash_table_destroy (config_sections);
+
+  monitor_increments = increments;
+  config_sections = sections;
+  default_small_increment = default_small;
+  default_big_increment = default_big;
 
   min_brightness_percent = config_min_to_percent (min_value);
   max_brightness_percent = config_max_to_percent (max_value);
@@ -923,6 +1158,97 @@ load_config (void)
     }
 
   g_free (path);
+}
+
+static void
+ensure_monitor_sections (GPtrArray *monitors)
+{
+  GString *append = NULL;
+  gchar *path;
+  gchar *old = NULL;
+  gsize old_length = 0;
+  GString *all;
+  guint i;
+
+  if (config_sections == NULL)
+    return;
+
+  for (i = 0; i < monitors->len; i++)
+    {
+      MonitorInfo *mon = g_ptr_array_index (monitors, i);
+      MonitorIncrements *inc;
+
+      if (g_hash_table_contains (config_sections, mon->name))
+        continue;
+
+      if (append == NULL)
+        append = g_string_new (NULL);
+
+      g_string_append_printf (append,
+                              "\n[%s]\n"
+                              "# small_increment = %d\n"
+                              "# big_increment = %d\n"
+                              "# default_brightness = 100\n",
+                              mon->name, default_small_increment,
+                              default_big_increment);
+
+      g_hash_table_add (config_sections, g_strdup (mon->name));
+
+      inc = g_new0 (MonitorIncrements, 1);
+      inc->small_increment = default_small_increment;
+      inc->big_increment = default_big_increment;
+      inc->default_brightness = 100;
+      g_hash_table_insert (monitor_increments, g_strdup (mon->name), inc);
+    }
+
+  if (append == NULL)
+    return;
+
+  path = config_file_path ();
+  all = g_string_new (NULL);
+
+  if (g_file_get_contents (path, &old, &old_length, NULL))
+    {
+      g_string_append_len (all, old, old_length);
+      g_free (old);
+    }
+
+  g_string_append_len (all, append->str, append->len);
+  g_file_set_contents (path, all->str, all->len, NULL);
+
+  config_mtime = config_file_mtime (path);
+
+  g_string_free (all, TRUE);
+  g_string_free (append, TRUE);
+  g_free (path);
+}
+
+static void
+ensure_config (void)
+{
+  gchar *path;
+  GPtrArray *monitors;
+
+  path = config_file_path ();
+
+  if (!g_file_test (path, G_FILE_TEST_EXISTS))
+    {
+      g_file_set_contents (path,
+                           "min_brightness = 10\n"
+                           "max_brightness = 300\n"
+                           "small_increment = 1\n"
+                           "big_increment = 5\n",
+                           -1, NULL);
+      config_mtime_valid = FALSE;
+    }
+
+  g_free (path);
+
+  load_config ();
+
+  monitors = detect_monitors ();
+  ensure_monitor_sections (monitors);
+  g_ptr_array_free (monitors, TRUE);
 }
 
 typedef struct

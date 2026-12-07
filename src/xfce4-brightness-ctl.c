@@ -18,6 +18,19 @@ typedef struct
 }
 Monitor;
 
+typedef struct
+{
+  gint small_increment;
+  gint big_increment;
+  gint default_brightness;
+}
+MonitorIncrements;
+
+static GHashTable *monitor_increments = NULL;
+static GHashTable *config_sections = NULL;
+static gint default_small_increment = 1;
+static gint default_big_increment = 5;
+
 static void
 monitor_free (gpointer data)
 {
@@ -83,6 +96,24 @@ config_max_to_percent (gdouble value)
 }
 
 static void
+ensure_config_file (void)
+{
+  gchar *path;
+
+  path = config_file_path ();
+
+  if (!g_file_test (path, G_FILE_TEST_EXISTS))
+    g_file_set_contents (path,
+                         "min_brightness = 10\n"
+                         "max_brightness = 300\n"
+                         "small_increment = 1\n"
+                         "big_increment = 5\n",
+                         -1, NULL);
+
+  g_free (path);
+}
+
+static void
 load_config (gint *min_percent,
              gint *max_percent)
 {
@@ -94,8 +125,15 @@ load_config (gint *min_percent,
   gboolean max_invalid = FALSE;
   gdouble invalid_min = 0.0;
   gdouble invalid_max = 0.0;
+  GHashTable *increments;
+  GHashTable *sections;
+  gchar *section = NULL;
+  gint def_small = 1;
+  gint def_big = 5;
 
   path = config_file_path ();
+  increments = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+  sections = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
 
   if (g_file_get_contents (path, &contents, NULL, NULL))
     {
@@ -109,7 +147,9 @@ load_config (gint *min_percent,
           gchar *equals;
           gchar *key;
           gchar *value_string;
+          gchar *close;
           gdouble parsed;
+          gint increment;
 
           if (*line == '\0' || *line == '#')
             continue;
@@ -118,6 +158,32 @@ load_config (gint *min_percent,
 
           if (comment != NULL)
             *comment = '\0';
+
+          line = g_strstrip (line);
+
+          if (*line == '\0')
+            continue;
+
+          if (*line == '[')
+            {
+              close = strchr (line, ']');
+
+              if (close != NULL)
+                {
+                  gchar *name;
+
+                  *close = '\0';
+                  name = g_strstrip (line + 1);
+
+                  g_free (section);
+                  section = (*name != '\0') ? g_strdup (name) : NULL;
+
+                  if (section != NULL)
+                    g_hash_table_add (sections, g_strdup (section));
+                }
+
+              continue;
+            }
 
           equals = strchr (line, '=');
 
@@ -128,29 +194,74 @@ load_config (gint *min_percent,
           key = g_strstrip (line);
           value_string = g_strstrip (equals + 1);
           parsed = g_ascii_strtod (value_string, NULL);
+          increment = (gint) parsed;
 
-          if (g_strcmp0 (key, "min_brightness") == 0)
+          if (section == NULL)
             {
-              if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+              if (g_strcmp0 (key, "min_brightness") == 0)
                 {
-                  min_invalid = TRUE;
-                  invalid_min = parsed;
+                  if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+                    {
+                      min_invalid = TRUE;
+                      invalid_min = parsed;
+                    }
+                  else
+                    {
+                      min_value = parsed;
+                    }
                 }
-              else
+              else if (g_strcmp0 (key, "max_brightness") == 0)
                 {
-                  min_value = parsed;
+                  if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+                    {
+                      max_invalid = TRUE;
+                      invalid_max = parsed;
+                    }
+                  else
+                    {
+                      max_value = parsed;
+                    }
+                }
+              else if (g_strcmp0 (key, "small_increment") == 0)
+                {
+                  if (increment > 0)
+                    def_small = increment;
+                }
+              else if (g_strcmp0 (key, "big_increment") == 0)
+                {
+                  if (increment > 0)
+                    def_big = increment;
                 }
             }
-          else if (g_strcmp0 (key, "max_brightness") == 0)
+          else
             {
-              if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+              MonitorIncrements *inc;
+
+              inc = g_hash_table_lookup (increments, section);
+
+              if (inc == NULL)
                 {
-                  max_invalid = TRUE;
-                  invalid_max = parsed;
+                  inc = g_new0 (MonitorIncrements, 1);
+                  inc->small_increment = def_small;
+                  inc->big_increment = def_big;
+                  inc->default_brightness = 100;
+                  g_hash_table_insert (increments, g_strdup (section), inc);
                 }
-              else
+
+              if (g_strcmp0 (key, "small_increment") == 0)
                 {
-                  max_value = parsed;
+                  if (increment > 0)
+                    inc->small_increment = increment;
+                }
+              else if (g_strcmp0 (key, "big_increment") == 0)
+                {
+                  if (increment > 0)
+                    inc->big_increment = increment;
+                }
+              else if (g_strcmp0 (key, "default_brightness") == 0)
+                {
+                  if (increment >= CONFIG_VALUE_MIN && increment <= CONFIG_VALUE_MAX)
+                    inc->default_brightness = increment;
                 }
             }
         }
@@ -158,12 +269,19 @@ load_config (gint *min_percent,
       g_strfreev (lines);
       g_free (contents);
     }
-  else
-    {
-      g_file_set_contents (path,
-                           "min_brightness = 10\nmax_brightness = 300\n",
-                           -1, NULL);
-    }
+
+  g_free (section);
+
+  if (monitor_increments != NULL)
+    g_hash_table_destroy (monitor_increments);
+
+  if (config_sections != NULL)
+    g_hash_table_destroy (config_sections);
+
+  monitor_increments = increments;
+  config_sections = sections;
+  default_small_increment = def_small;
+  default_big_increment = def_big;
 
   if (min_invalid)
     g_printerr ("xfce4-brightness-ctl: ignoring min_brightness = %g "
@@ -179,6 +297,67 @@ load_config (gint *min_percent,
   if (*max_percent < *min_percent)
     *max_percent = *min_percent;
 
+  g_free (path);
+}
+
+static void
+ensure_monitor_sections (GPtrArray *monitors)
+{
+  GString *append = NULL;
+  gchar *path;
+  gchar *old = NULL;
+  gsize old_length = 0;
+  GString *all;
+  guint i;
+
+  if (config_sections == NULL)
+    return;
+
+  for (i = 0; i < monitors->len; i++)
+    {
+      Monitor *mon = g_ptr_array_index (monitors, i);
+      MonitorIncrements *inc;
+
+      if (g_hash_table_contains (config_sections, mon->name))
+        continue;
+
+      if (append == NULL)
+        append = g_string_new (NULL);
+
+      g_string_append_printf (append,
+                              "\n[%s]\n"
+                              "# small_increment = %d\n"
+                              "# big_increment = %d\n"
+                              "# default_brightness = 100\n",
+                              mon->name, default_small_increment,
+                              default_big_increment);
+
+      g_hash_table_add (config_sections, g_strdup (mon->name));
+
+      inc = g_new0 (MonitorIncrements, 1);
+      inc->small_increment = default_small_increment;
+      inc->big_increment = default_big_increment;
+      inc->default_brightness = 100;
+      g_hash_table_insert (monitor_increments, g_strdup (mon->name), inc);
+    }
+
+  if (append == NULL)
+    return;
+
+  path = config_file_path ();
+  all = g_string_new (NULL);
+
+  if (g_file_get_contents (path, &old, &old_length, NULL))
+    {
+      g_string_append_len (all, old, old_length);
+      g_free (old);
+    }
+
+  g_string_append_len (all, append->str, append->len);
+  g_file_set_contents (path, all->str, all->len, NULL);
+
+  g_string_free (all, TRUE);
+  g_string_free (append, TRUE);
   g_free (path);
 }
 
@@ -359,10 +538,10 @@ print_usage (void)
     "Usage: xfce4-brightness-ctl ACTION [MONITOR]\n"
     "\n"
     "Actions:\n"
-    "  -5, down-5, down-large   decrease brightness by 5%%\n"
-    "  -1, down-1, down         decrease brightness by 1%%\n"
-    "  +1, up-1, up             increase brightness by 1%%\n"
-    "  +5, up-5, up-large       increase brightness by 5%%\n"
+    "  down         decrease by the monitor's small_increment\n"
+    "  down-large   decrease by the monitor's big_increment\n"
+    "  up           increase by the monitor's small_increment\n"
+    "  up-large     increase by the monitor's big_increment\n"
     "\n"
     "If MONITOR is omitted, all connected monitors are changed.\n");
 }
@@ -370,7 +549,8 @@ print_usage (void)
 int
 main (int argc, char **argv)
 {
-  gint delta = 0;
+  gint direction = 0;
+  gboolean big = FALSE;
   const gchar *monitor_name = NULL;
   gint min_percent;
   gint max_percent;
@@ -389,29 +569,27 @@ main (int argc, char **argv)
       return argc < 2 ? 1 : 0;
     }
 
-  if (g_strcmp0 (argv[1], "-5") == 0 ||
-      g_strcmp0 (argv[1], "down-5") == 0 ||
-      g_strcmp0 (argv[1], "down-large") == 0)
+  if (g_strcmp0 (argv[1], "down") == 0)
     {
-      delta = -5;
+      direction = -1;
+      big = FALSE;
     }
-  else if (g_strcmp0 (argv[1], "-1") == 0 ||
-           g_strcmp0 (argv[1], "down-1") == 0 ||
-           g_strcmp0 (argv[1], "down") == 0)
+  else if (g_strcmp0 (argv[1], "down-large") == 0 ||
+           g_strcmp0 (argv[1], "down-big") == 0)
     {
-      delta = -1;
+      direction = -1;
+      big = TRUE;
     }
-  else if (g_strcmp0 (argv[1], "+1") == 0 ||
-           g_strcmp0 (argv[1], "up-1") == 0 ||
-           g_strcmp0 (argv[1], "up") == 0)
+  else if (g_strcmp0 (argv[1], "up") == 0)
     {
-      delta = 1;
+      direction = 1;
+      big = FALSE;
     }
-  else if (g_strcmp0 (argv[1], "+5") == 0 ||
-           g_strcmp0 (argv[1], "up-5") == 0 ||
-           g_strcmp0 (argv[1], "up-large") == 0)
+  else if (g_strcmp0 (argv[1], "up-large") == 0 ||
+           g_strcmp0 (argv[1], "up-big") == 0)
     {
-      delta = 5;
+      direction = 1;
+      big = TRUE;
     }
   else
     {
@@ -423,19 +601,36 @@ main (int argc, char **argv)
   if (argc >= 3)
     monitor_name = argv[2];
 
+  ensure_config_file ();
   load_config (&min_percent, &max_percent);
   state = load_state ();
   monitors = detect_monitors ();
+  ensure_monitor_sections (monitors);
 
   for (i = 0; i < monitors->len; i++)
     {
       Monitor *monitor = g_ptr_array_index (monitors, i);
+      MonitorIncrements *increments;
       gpointer stored;
+      gint small_increment;
+      gint big_increment;
+      gint delta;
       gint current;
       gint value;
 
       if (monitor_name != NULL && g_strcmp0 (monitor->name, monitor_name) != 0)
         continue;
+
+      increments = monitor_increments != NULL
+                   ? g_hash_table_lookup (monitor_increments, monitor->name)
+                   : NULL;
+      small_increment = increments != NULL
+                        ? increments->small_increment
+                        : default_small_increment;
+      big_increment = increments != NULL
+                      ? increments->big_increment
+                      : default_big_increment;
+      delta = direction * (big ? big_increment : small_increment);
 
       stored = g_hash_table_lookup (state, monitor->name);
       current = stored != NULL ? GPOINTER_TO_INT (stored) : 100;

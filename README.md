@@ -16,7 +16,11 @@ The primary monitor is always listed first.
 
 - One row per monitor: the monitor containing the applet is shown first, then
   the primary monitor, then the remaining monitors.
-- Per-row controls in order: `-5%`, `-1%`, brightness label, `+1%`, `+5%`.
+- Per-row controls in order: `-big_increment`, `-small_increment`,
+  brightness label, `+small_increment`, `+big_increment`.
+- A final full-width row has two equal-width buttons: **Reset all** (sets each
+  monitor to its `default_brightness`, clamped to the configured range) and
+  **Open config** (opens `config.toml` in the default editor).
 - Brightness range is configurable (default **10% to 300%**).
 - All columns are aligned across rows with `GtkSizeGroup`.
 - Monitor name is right-aligned; the percentage is centered.
@@ -97,31 +101,55 @@ Global configuration lives next to the state file:
 ~/.config/xfce4/brightness-applet/config.toml
 ```
 
-If the file is missing, it is created automatically with:
+The file is not created until needed. When you click one of the popup buttons,
+**Reset all**, **Open config**, or run an `xfce4-brightness-ctl` action, a
+missing file is created with:
 
 ```toml
 min_brightness = 10
 max_brightness = 300
+small_increment = 1
+big_increment = 5
 ```
 
-Both values are percentages. Brightness is never applied or displayed outside
+All values are percentages. Brightness is never applied or displayed outside
 the `min_brightness`–`max_brightness` range, even if a stored value or a button
 press would otherwise go beyond it. The values are read at startup, when the
 popup opens, and once per second, so edits take effect without restarting the
 panel.
 
-Examples:
+The root `small_increment`/`big_increment` values are defaults. Each monitor can
+override them in a section named after the monitor:
 
 ```toml
-min_brightness = 5     # 5%
-max_brightness = 150   # 150%
-min_brightness = 20    # 20%
-max_brightness = 400   # 400%
+[DP-1]
+small_increment = 2
+big_increment = 10
+default_brightness = 80
+
+[HDMI-1]
+small_increment = 1
+big_increment = 5
+default_brightness = 100
 ```
 
-Valid values are between `5` and `1000`. A value outside that range is ignored
-and its default is used instead. Older versions of the applet used fractions
-(`0.1` = 10%); multiply old values by 100 when migrating.
+Monitor sections are also added only on one of those actions. A newly detected
+monitor's section is appended with the per-monitor values **commented out**, so
+the root defaults apply until you uncomment and edit them:
+
+```toml
+[DP-1]
+# small_increment = 1
+# big_increment = 5
+# default_brightness = 100
+```
+
+The four popup buttons and `xfce4-brightness-ctl` use these per-monitor
+increments. **Reset all** uses `default_brightness` (100 when unset).
+
+Valid brightness values are between `5` and `1000`. A value outside that range
+is ignored and its default is used instead. Older versions of the applet used
+fractions (`0.1` = 10%); multiply old values by 100 when migrating.
 
 A warning dialog is shown the next time the applet or one of its buttons is
 clicked, explaining which value was ignored. The dialog is re-armed whenever
@@ -140,18 +168,21 @@ xfce4-brightness-ctl ACTION [MONITOR]
 
 | Action | Aliases | Change |
 | --- | --- | --- |
-| `-5` | `down-5`, `down-large` | -5% |
-| `-1` | `down-1`, `down` | -1% |
-| `+1` | `up-1`, `up` | +1% |
-| `+5` | `up-5`, `up-large` | +5% |
+| `down` | | -`small_increment` |
+| `down-large` | `down-big` | -`big_increment` |
+| `up` | | +`small_increment` |
+| `up-large` | `up-big` | +`big_increment` |
+
+The increments come from the monitor's config section, falling back to the
+root defaults.
 
 Examples:
 
 ```sh
-xfce4-brightness-ctl down           # -1% on all monitors
-xfce4-brightness-ctl up-large       # +5% on all monitors
-xfce4-brightness-ctl up HDMI-1      # +1% on HDMI-1 only
-xfce4-brightness-ctl -5 DP-1        # -5% on DP-1 only
+xfce4-brightness-ctl down           # -small_increment on all monitors
+xfce4-brightness-ctl up-large       # +big_increment on all monitors
+xfce4-brightness-ctl up HDMI-1      # +small_increment on HDMI-1 only
+xfce4-brightness-ctl down-large DP-1 # -big_increment on DP-1 only
 ```
 
 The helper reads and writes the same shared state and `config.toml` as the
