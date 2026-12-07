@@ -14,7 +14,8 @@ The primary monitor is always listed first.
 
 ## Features
 
-- One row per monitor, primary monitor first.
+- One row per monitor: the monitor containing the applet is shown first, then
+  the primary monitor, then the remaining monitors.
 - Per-row controls in order: `-5%`, `-1%`, brightness label, `+1%`, `+5%`.
 - Brightness range is configurable (default **10% to 300%**).
 - All columns are aligned across rows with `GtkSizeGroup`.
@@ -41,6 +42,8 @@ The primary monitor is always listed first.
 - Click anywhere outside the popup to close it.
 - The popup is positioned relative to the panel edge and the monitor containing
   the applet.
+- If there is not enough room below the applet, the popup opens above it and the
+  row order is reversed, so the applet's monitor stays closest to the applet.
 
 ## Icon meanings
 

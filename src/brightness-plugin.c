@@ -30,8 +30,13 @@ static gboolean config_mtime_valid = FALSE;
 
 typedef struct
 {
-  gchar   *name;
-  gboolean primary;
+  gchar    *name;
+  gboolean  primary;
+  gboolean  has_geometry;
+  gint      x;
+  gint      y;
+  gint      width;
+  gint      height;
 }
 MonitorInfo;
 
@@ -69,6 +74,7 @@ typedef struct _PluginData
   gboolean         grabbed;
   gboolean         seat_grabbed;
   gboolean         syncing;
+  gboolean         popup_above;
 }
 PluginData;
 
@@ -140,6 +146,11 @@ detect_monitors (void)
 
                         mon->name = g_strdup (name != NULL ? name : "");
                         mon->primary = mons[j].primary != 0;
+                        mon->has_geometry = TRUE;
+                        mon->x = mons[j].x;
+                        mon->y = mons[j].y;
+                        mon->width = mons[j].width;
+                        mon->height = mons[j].height;
 
                         if (name != NULL)
                           XFree (name);
@@ -262,6 +273,11 @@ detect_monitors (void)
 
               copy->name = g_strdup (mon->name);
               copy->primary = TRUE;
+              copy->has_geometry = mon->has_geometry;
+              copy->x = mon->x;
+              copy->y = mon->y;
+              copy->width = mon->width;
+              copy->height = mon->height;
               g_ptr_array_add (sorted, copy);
             }
         }
@@ -276,6 +292,11 @@ detect_monitors (void)
 
               copy->name = g_strdup (mon->name);
               copy->primary = FALSE;
+              copy->has_geometry = mon->has_geometry;
+              copy->x = mon->x;
+              copy->y = mon->y;
+              copy->width = mon->width;
+              copy->height = mon->height;
               g_ptr_array_add (sorted, copy);
             }
         }
@@ -416,6 +437,61 @@ clear_rows (PluginData *pd)
 }
 
 static void
+order_monitors_for_display (PluginData *pd,
+                            GPtrArray  *monitors)
+{
+  GdkWindow *window;
+  GtkAllocation alloc;
+  gint origin_x, origin_y;
+  gint point_x, point_y;
+  gint current = -1;
+  guint i;
+
+  window = gtk_widget_get_window (pd->button);
+
+  if (window != NULL)
+    {
+      gdk_window_get_origin (window, &origin_x, &origin_y);
+      gtk_widget_get_allocation (pd->button, &alloc);
+
+      point_x = origin_x + alloc.x + alloc.width / 2;
+      point_y = origin_y + alloc.y + alloc.height / 2;
+
+      for (i = 0; i < monitors->len; i++)
+        {
+          MonitorInfo *mon = g_ptr_array_index (monitors, i);
+
+          if (mon->has_geometry &&
+              point_x >= mon->x && point_x < mon->x + mon->width &&
+              point_y >= mon->y && point_y < mon->y + mon->height)
+            {
+              current = i;
+              break;
+            }
+        }
+    }
+
+  if (current > 0)
+    {
+      MonitorInfo *mon = g_ptr_array_steal_index (monitors, current);
+
+      g_ptr_array_insert (monitors, 0, mon);
+    }
+
+  if (pd->popup_above)
+    {
+      for (i = 0; i < monitors->len / 2; i++)
+        {
+          gpointer first = g_ptr_array_index (monitors, i);
+          gpointer last = g_ptr_array_index (monitors, monitors->len - 1 - i);
+
+          monitors->pdata[i] = last;
+          monitors->pdata[monitors->len - 1 - i] = first;
+        }
+    }
+}
+
+static void
 build_rows (PluginData *pd,
             GHashTable *brightness)
 {
@@ -426,6 +502,7 @@ build_rows (PluginData *pd,
 
   pd->rows = g_ptr_array_new_with_free_func (monitor_row_free);
   monitors = detect_monitors ();
+  order_monitors_for_display (pd, monitors);
 
   for (i = 0; i < monitors->len; i++)
     {
@@ -1030,6 +1107,57 @@ hide_popup (PluginData *pd)
     }
 }
 
+static gboolean
+popup_should_open_above (PluginData *pd,
+                         gint        popup_height)
+{
+  GdkWindow *window;
+  GtkAllocation alloc;
+  GdkDisplay *display;
+  GdkMonitor *monitor;
+  GdkRectangle geometry;
+  XfceScreenPosition position;
+  gint origin_x, origin_y;
+  gint button_x, button_y, button_h;
+  gint space_below, space_above;
+
+  if (!gtk_widget_get_realized (pd->button))
+    return FALSE;
+
+  window = gtk_widget_get_window (pd->button);
+
+  if (window == NULL)
+    return FALSE;
+
+  position = xfce_panel_plugin_get_screen_position (pd->plugin);
+
+  if (!xfce_screen_position_is_horizontal (position))
+    return FALSE;
+
+  gdk_window_get_origin (window, &origin_x, &origin_y);
+  gtk_widget_get_allocation (pd->button, &alloc);
+
+  button_x = origin_x + alloc.x;
+  button_y = origin_y + alloc.y;
+  button_h = alloc.height;
+
+  display = gtk_widget_get_display (pd->button);
+  monitor = gdk_display_get_monitor_at_point (display, button_x, button_y);
+
+  if (monitor == NULL)
+    monitor = gdk_display_get_monitor (display, 0);
+
+  if (monitor == NULL)
+    return FALSE;
+
+  gdk_monitor_get_geometry (monitor, &geometry);
+
+  space_below = geometry.y + geometry.height - (button_y + button_h);
+  space_above = button_y - geometry.y;
+
+  return popup_height > space_below && space_above > space_below;
+}
+
 static void
 position_popup (PluginData *pd)
 {
@@ -1083,11 +1211,7 @@ position_popup (PluginData *pd)
   if (xfce_screen_position_is_horizontal (position))
     {
       x = button_x;
-
-      if (xfce_screen_position_is_bottom (position))
-        y = button_y - req.height;
-      else
-        y = button_y + button_h;
+      y = pd->popup_above ? button_y - req.height : button_y + button_h;
     }
   else
     {
@@ -1108,10 +1232,21 @@ position_popup (PluginData *pd)
 static void
 show_popup (PluginData *pd)
 {
+  GtkRequisition req;
+
   load_config ();
   reload_shared (pd);
   sync_monitors (pd, FALSE);
+
+  pd->popup_above = FALSE;
   build_rows (pd, pd->persisted);
+  gtk_widget_get_preferred_size (pd->popup, NULL, &req);
+
+  if (popup_should_open_above (pd, req.height))
+    {
+      pd->popup_above = TRUE;
+      build_rows (pd, pd->persisted);
+    }
 
   gtk_widget_show_all (pd->popup);
   position_popup (pd);
