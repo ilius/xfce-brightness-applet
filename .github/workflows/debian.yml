@@ -1,0 +1,41 @@
+name: Build Debian Package
+
+on:
+  push:
+    branches: ["main", "next", "build-package"]
+  workflow_dispatch:
+
+jobs:
+  build-deb:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            dpkg-dev \
+            libxfce4panel-2.0-dev \
+            libgtk-3-dev \
+            libxfce4util-dev \
+            libx11-dev \
+            libxrandr-dev \
+            libgdk-pixbuf-2.0-dev \
+            libglib2.0-dev \
+            libglib2.0-bin \
+            librsvg2-common
+
+      - name: Build package
+        run: |
+          mkdir -p /tmp/xfce4-brightness-out
+          bash distro/debian/build.sh /tmp/xfce4-brightness-out
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xfce4-brightness-applet-debian
+          path: /tmp/xfce4-brightness-out/*.deb

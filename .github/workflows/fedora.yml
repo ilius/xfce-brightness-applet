@@ -1,0 +1,37 @@
+name: Fedora package
+
+on:
+  push:
+    branches: ["main", "next", "build-package"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build Fedora package
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install build dependencies
+        run: |
+          dnf install --assumeyes \
+            gcc make pkgconf-pkg-config rpm-build git-core desktop-file-utils \
+            libxfce4panel-devel gtk3-devel libxfce4util-devel \
+            libX11-devel libXrandr-devel gdk-pixbuf2-devel glib2-devel librsvg2
+
+      - name: Build package
+        run: |
+          mkdir -p /tmp/xfce4-brightness-out
+          bash "$GITHUB_WORKSPACE/distro/fedora/build.sh" /tmp/xfce4-brightness-out
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xfce4-brightness-applet-fedora
+          path: /tmp/xfce4-brightness-out/*.rpm
