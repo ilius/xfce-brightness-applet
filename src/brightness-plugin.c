@@ -15,8 +15,10 @@
 
 #include <string.h>
 
-#define BRIGHTNESS_MIN 1
 #define BRIGHTNESS_MAX 300
+#define MIN_BRIGHTNESS_DEFAULT 0.1
+
+static gint min_brightness_percent = 10;
 
 typedef struct
 {
@@ -67,6 +69,7 @@ static void sync_monitors (PluginData *pd, gboolean apply_all);
 static void position_popup (PluginData *pd);
 static void save_persisted (PluginData *pd);
 static gboolean reload_shared (PluginData *pd);
+static void load_config (void);
 
 static void
 monitor_info_free (gpointer data)
@@ -283,7 +286,7 @@ apply_brightness (const gchar *name,
   gchar *path;
   const gchar *argv[6];
 
-  value = CLAMP (value, BRIGHTNESS_MIN, BRIGHTNESS_MAX);
+  value = CLAMP (value, min_brightness_percent, BRIGHTNESS_MAX);
 
   brightness = g_strdup_printf ("%.2f", value / 100.0);
   path = g_find_program_in_path ("xrandr");
@@ -314,7 +317,7 @@ set_brightness (PluginData *pd,
 {
   gchar *text;
 
-  value = CLAMP (value, BRIGHTNESS_MIN, BRIGHTNESS_MAX);
+  value = CLAMP (value, min_brightness_percent, BRIGHTNESS_MAX);
 
   if (value == row->brightness)
     return;
@@ -426,7 +429,7 @@ build_rows (PluginData *pd,
       row->name = g_strdup (mon->name);
       stored = g_hash_table_lookup (brightness, row->name);
       row->brightness = stored != NULL ? GPOINTER_TO_INT (stored) : 100;
-      row->brightness = CLAMP (row->brightness, BRIGHTNESS_MIN, BRIGHTNESS_MAX);
+      row->brightness = CLAMP (row->brightness, min_brightness_percent, BRIGHTNESS_MAX);
 
       hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
 
@@ -559,6 +562,7 @@ startup_sync_cb (gpointer data)
   PluginData *pd = data;
   gboolean changed;
 
+  load_config ();
   changed = reload_shared (pd);
 
   if (changed && gtk_widget_get_visible (pd->popup))
@@ -627,19 +631,106 @@ load_legacy_persisted (PluginData *pd)
 }
 
 static gchar *
-state_file_path (void)
+app_config_dir (void)
 {
   gchar *dir;
-  gchar *path;
 
   dir = g_build_filename (g_get_user_config_dir (), "xfce4",
                           "brightness-applet", NULL);
   g_mkdir_with_parents (dir, 0700);
 
+  return dir;
+}
+
+static gchar *
+state_file_path (void)
+{
+  gchar *dir;
+  gchar *path;
+
+  dir = app_config_dir ();
   path = g_build_filename (dir, "state.rc", NULL);
   g_free (dir);
 
   return path;
+}
+
+static gchar *
+config_file_path (void)
+{
+  gchar *dir;
+  gchar *path;
+
+  dir = app_config_dir ();
+  path = g_build_filename (dir, "config.toml", NULL);
+  g_free (dir);
+
+  return path;
+}
+
+static void
+load_config (void)
+{
+  gchar *path;
+  gchar *contents = NULL;
+  gdouble value = MIN_BRIGHTNESS_DEFAULT;
+
+  path = config_file_path ();
+
+  if (g_file_get_contents (path, &contents, NULL, NULL))
+    {
+      gchar **lines = g_strsplit (contents, "\n", -1);
+      guint i;
+
+      for (i = 0; lines[i] != NULL; i++)
+        {
+          gchar *line = g_strstrip (lines[i]);
+          gchar *comment;
+          gchar *equals;
+
+          if (*line == '\0' || *line == '#')
+            continue;
+
+          comment = strchr (line, '#');
+
+          if (comment != NULL)
+            *comment = '\0';
+
+          equals = strchr (line, '=');
+
+          if (equals == NULL)
+            continue;
+
+          *equals = '\0';
+
+          if (g_strcmp0 (g_strstrip (line), "min_brightness") == 0)
+            {
+              gdouble parsed = g_ascii_strtod (g_strstrip (equals + 1), NULL);
+
+              if (parsed > 0.0)
+                value = parsed;
+            }
+        }
+
+      g_strfreev (lines);
+      g_free (contents);
+    }
+  else
+    {
+      g_file_set_contents (path, "min_brightness = 0.1\n", -1, NULL);
+    }
+
+  {
+    gdouble percent = value * 100.0;
+    gint rounded = (gint) percent;
+
+    if (percent > (gdouble) rounded)
+      rounded++;
+
+    min_brightness_percent = CLAMP (rounded, 1, BRIGHTNESS_MAX);
+  }
+
+  g_free (path);
 }
 
 static gboolean
@@ -846,6 +937,7 @@ position_popup (PluginData *pd)
 static void
 show_popup (PluginData *pd)
 {
+  load_config ();
   reload_shared (pd);
   sync_monitors (pd, FALSE);
   build_rows (pd, pd->persisted);
@@ -1119,6 +1211,7 @@ brightness_construct (XfcePanelPlugin *plugin)
 
   pd->known_monitors = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
   pd->display = gtk_widget_get_display (GTK_WIDGET (plugin));
+  load_config ();
   pd->state_path = state_file_path ();
 
   if (!g_file_test (pd->state_path, G_FILE_TEST_EXISTS))

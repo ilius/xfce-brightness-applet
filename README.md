@@ -86,6 +86,36 @@ scratch, delete the shared file:
 rm ~/.config/xfce4/brightness-applet/state.rc
 ```
 
+## Configuration
+
+Global configuration lives next to the state file:
+
+```
+~/.config/xfce4/brightness-applet/config.toml
+```
+
+If the file is missing, it is created automatically with:
+
+```toml
+min_brightness = 0.1
+```
+
+`min_brightness` is a fraction, so the default `0.1` means 10%. Brightness is
+never applied or displayed below this minimum, even if a stored value or a
+button press would otherwise go lower. The value is read at startup, when the
+popup opens, and once per second, so edits take effect without restarting the
+panel.
+
+Examples:
+
+```toml
+min_brightness = 0.05   # 5%
+min_brightness = 0.2    # 20%
+```
+
+Values are clamped to a valid range (at least 1% and no more than the 300%
+maximum).
+
 ## Project layout
 
 ```
