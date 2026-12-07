@@ -1,7 +1,7 @@
 PLUGIN    = brightness
 TARGET    = lib$(PLUGIN).so
 SOURCE    = src/brightness-plugin.c
-PKGS      = libxfce4panel-2.0 gtk+-3.0 libxfce4util-1.0
+PKGS      = libxfce4panel-2.0 gtk+-3.0 libxfce4util-1.0 x11 xrandr
 
 BUILD_DIR   = build
 ICON_SIZE  ?= 28

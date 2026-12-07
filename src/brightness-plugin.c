@@ -6,6 +6,12 @@
 #include <libxfce4panel/libxfce4panel.h>
 #include <libxfce4util/libxfce4util.h>
 
+#ifdef GDK_WINDOWING_X11
+#include <gdk/gdkx.h>
+#include <X11/Xlib.h>
+#include <X11/extensions/Xrandr.h>
+#endif
+
 #include <string.h>
 
 #define BRIGHTNESS_MIN 1
@@ -28,12 +34,13 @@ MonitorRow;
 
 typedef struct
 {
-  gint delta;
+  gint        delta;
   MonitorRow *row;
+  struct      _PluginData *pd;
 }
 StepButton;
 
-typedef struct
+typedef struct _PluginData
 {
   XfcePanelPlugin *plugin;
   GtkWidget       *button;
@@ -42,12 +49,20 @@ typedef struct
   GtkSizeGroup    *groups[6];
   GPtrArray       *rows;
   GHashTable      *persisted;
+  GHashTable      *known_monitors;
+  GdkDisplay      *display;
+  guint            sync_timeout;
+  guint            startup_timer;
+  gint             startup_attempts;
   gboolean         grabbed;
+  gboolean         seat_grabbed;
   gboolean         syncing;
 }
 PluginData;
 
-static void apply_brightness (MonitorRow *row, gint value);
+static void apply_brightness (const gchar *name, gint value);
+static void sync_monitors (PluginData *pd, gboolean apply_all);
+static void position_popup (PluginData *pd);
 
 static void
 monitor_info_free (gpointer data)
@@ -76,7 +91,62 @@ detect_monitors (void)
   GError *error = NULL;
   guint i;
 
-  if (g_spawn_command_line_sync ("xrandr --listmonitors", &output, NULL, NULL, &error))
+#ifdef GDK_WINDOWING_X11
+  {
+    GdkDisplay *gdk_display = gdk_display_get_default ();
+
+    if (gdk_display != NULL && GDK_IS_X11_DISPLAY (gdk_display))
+      {
+        Display *xdisplay = GDK_DISPLAY_XDISPLAY (gdk_display);
+        int event_base, error_base;
+
+        if (XRRQueryExtension (xdisplay, &event_base, &error_base))
+          {
+            int major = 1, minor = 5;
+
+            if (XRRQueryVersion (xdisplay, &major, &minor) &&
+                (major > 1 || (major == 1 && minor >= 5)))
+              {
+                int nmonitors = 0;
+                XRRMonitorInfo *mons;
+
+                mons = XRRGetMonitors (xdisplay, DefaultRootWindow (xdisplay),
+                                       True, &nmonitors);
+
+                if (mons != NULL)
+                  {
+                    int j;
+
+                    for (j = 0; j < nmonitors; j++)
+                      {
+                        char *name = XGetAtomName (xdisplay, mons[j].name);
+                        MonitorInfo *mon = g_new0 (MonitorInfo, 1);
+
+                        mon->name = g_strdup (name != NULL ? name : "");
+                        mon->primary = mons[j].primary != 0;
+
+                        if (name != NULL)
+                          XFree (name);
+
+                        if (mon->name[0] != '\0')
+                          g_ptr_array_add (monitors, mon);
+                        else
+                          {
+                            g_free (mon->name);
+                            g_free (mon);
+                          }
+                      }
+
+                    XRRFreeMonitors (mons);
+                  }
+              }
+          }
+      }
+  }
+#endif
+
+  if (monitors->len == 0 &&
+      g_spawn_command_line_sync ("xrandr --listmonitors", &output, NULL, NULL, &error))
     {
       lines = g_strsplit (output, "\n", -1);
 
@@ -202,8 +272,8 @@ detect_monitors (void)
 }
 
 static void
-apply_brightness (MonitorRow *row,
-                  gint        value)
+apply_brightness (const gchar *name,
+                  gint         value)
 {
   gchar *brightness;
   gchar *path;
@@ -218,7 +288,7 @@ apply_brightness (MonitorRow *row,
     {
       argv[0] = "xrandr";
       argv[1] = "--output";
-      argv[2] = row->name;
+      argv[2] = name;
       argv[3] = "--brightness";
       argv[4] = brightness;
       argv[5] = NULL;
@@ -234,7 +304,8 @@ apply_brightness (MonitorRow *row,
 }
 
 static void
-set_brightness (MonitorRow *row,
+set_brightness (PluginData *pd,
+                MonitorRow *row,
                 gint        value)
 {
   gchar *text;
@@ -245,7 +316,10 @@ set_brightness (MonitorRow *row,
     return;
 
   row->brightness = value;
-  apply_brightness (row, value);
+  apply_brightness (row->name, value);
+
+  g_hash_table_insert (pd->persisted, g_strdup (row->name),
+                       GINT_TO_POINTER (value));
 
   text = g_strdup_printf ("%d%%", value);
   gtk_label_set_text (GTK_LABEL (row->label), text);
@@ -260,7 +334,7 @@ on_step_clicked (GtkButton *button,
 
   (void) button;
 
-  set_brightness (step->row, step->row->brightness + step->delta);
+  set_brightness (step->pd, step->row, step->row->brightness + step->delta);
 }
 
 static void
@@ -296,6 +370,7 @@ make_step_button (PluginData *pd,
   step = g_new0 (StepButton, 1);
   step->delta = delta;
   step->row = row;
+  step->pd = pd;
 
   g_object_set_data (G_OBJECT (button), "brightness-plugin-data", pd);
   g_signal_connect_data (button, "clicked", G_CALLBACK (on_step_clicked),
@@ -353,8 +428,9 @@ build_rows (PluginData *pd,
       {
         GtkWidget *name_label = gtk_label_new (row->name);
 
-        gtk_label_set_xalign (GTK_LABEL (name_label), 0.0);
-        gtk_widget_set_margin_end (name_label, 6);
+        gtk_label_set_xalign (GTK_LABEL (name_label), 1.0);
+        gtk_widget_set_margin_start (name_label, 6);
+        gtk_widget_set_margin_end (name_label, 8);
         gtk_box_pack_start (GTK_BOX (hbox), name_label, FALSE, FALSE, 0);
         gtk_size_group_add_widget (pd->groups[0], name_label);
       }
@@ -396,26 +472,108 @@ build_rows (PluginData *pd,
   g_ptr_array_free (monitors, TRUE);
 }
 
-static GHashTable *
-collect_brightness (PluginData *pd)
+static void
+sync_monitors (PluginData *pd,
+               gboolean    apply_all)
 {
-  GHashTable *table;
+  GPtrArray *monitors;
+  GHashTable *known;
+  gboolean changed = FALSE;
+  gboolean popup_visible;
   guint i;
 
-  table = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  monitors = detect_monitors ();
+  known = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  popup_visible = gtk_widget_get_visible (pd->popup);
 
-  if (pd->rows != NULL)
+  for (i = 0; i < monitors->len; i++)
     {
-      for (i = 0; i < pd->rows->len; i++)
-        {
-          MonitorRow *row = g_ptr_array_index (pd->rows, i);
+      MonitorInfo *mon = g_ptr_array_index (monitors, i);
+      gpointer stored;
+      gint value;
+      gboolean is_new;
 
-          g_hash_table_insert (table, g_strdup (row->name),
-                               GINT_TO_POINTER (row->brightness));
+      g_hash_table_insert (known, g_strdup (mon->name), GINT_TO_POINTER (1));
+
+      is_new = !g_hash_table_contains (pd->known_monitors, mon->name);
+
+      if (is_new)
+        changed = TRUE;
+
+      if (apply_all || is_new)
+        {
+          stored = g_hash_table_lookup (pd->persisted, mon->name);
+          value = stored != NULL ? GPOINTER_TO_INT (stored) : 100;
+          apply_brightness (mon->name, value);
         }
     }
 
-  return table;
+  if (g_hash_table_size (known) != g_hash_table_size (pd->known_monitors))
+    changed = TRUE;
+
+  g_hash_table_destroy (pd->known_monitors);
+  pd->known_monitors = known;
+
+  g_ptr_array_free (monitors, TRUE);
+
+  if (changed || pd->rows == NULL)
+    {
+      build_rows (pd, pd->persisted);
+
+      if (popup_visible)
+        {
+          gtk_widget_show_all (pd->popup);
+          position_popup (pd);
+        }
+    }
+}
+
+static gboolean
+sync_timeout_cb (gpointer data)
+{
+  PluginData *pd = data;
+
+  pd->sync_timeout = 0;
+  sync_monitors (pd, TRUE);
+
+  return G_SOURCE_REMOVE;
+}
+
+static void
+schedule_sync (PluginData *pd)
+{
+  if (pd->sync_timeout != 0)
+    return;
+
+  pd->sync_timeout = g_timeout_add (300, sync_timeout_cb, pd);
+}
+
+static gboolean
+startup_sync_cb (gpointer data)
+{
+  PluginData *pd = data;
+
+  pd->startup_attempts++;
+  sync_monitors (pd, TRUE);
+
+  if (pd->startup_attempts >= 60)
+    {
+      pd->startup_timer = 0;
+      return G_SOURCE_REMOVE;
+    }
+
+  return G_SOURCE_CONTINUE;
+}
+
+static void
+on_display_monitor_changed (GdkDisplay *display,
+                            GdkMonitor *monitor,
+                            gpointer    user_data)
+{
+  (void) display;
+  (void) monitor;
+
+  schedule_sync (user_data);
 }
 
 static void
@@ -462,7 +620,8 @@ save_persisted (PluginData *pd)
 {
   gchar *file;
   XfceRc *rc;
-  guint i;
+  GHashTableIter iter;
+  gpointer key, value;
 
   file = xfce_panel_plugin_save_location (pd->plugin, TRUE);
 
@@ -475,15 +634,12 @@ save_persisted (PluginData *pd)
   if (rc == NULL)
     return;
 
-  if (pd->rows != NULL)
-    {
-      for (i = 0; i < pd->rows->len; i++)
-        {
-          MonitorRow *row = g_ptr_array_index (pd->rows, i);
+  g_hash_table_iter_init (&iter, pd->persisted);
 
-          xfce_rc_set_group (rc, row->name);
-          xfce_rc_write_int_entry (rc, "brightness", row->brightness);
-        }
+  while (g_hash_table_iter_next (&iter, &key, &value))
+    {
+      xfce_rc_set_group (rc, key);
+      xfce_rc_write_int_entry (rc, "brightness", GPOINTER_TO_INT (value));
     }
 
   xfce_rc_close (rc);
@@ -495,13 +651,23 @@ hide_popup (PluginData *pd)
   if (!gtk_widget_get_visible (pd->popup))
     return;
 
-  gtk_widget_hide (pd->popup);
+  if (pd->seat_grabbed)
+    {
+      GdkSeat *seat = gdk_display_get_default_seat (gtk_widget_get_display (pd->popup));
+
+      if (seat != NULL)
+        gdk_seat_ungrab (seat);
+
+      pd->seat_grabbed = FALSE;
+    }
 
   if (pd->grabbed)
     {
       gtk_grab_remove (pd->popup);
       pd->grabbed = FALSE;
     }
+
+  gtk_widget_hide (pd->popup);
 
   if (gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (pd->button)))
     {
@@ -589,17 +755,32 @@ position_popup (PluginData *pd)
 static void
 show_popup (PluginData *pd)
 {
-  GHashTable *brightness;
-
-  brightness = collect_brightness (pd);
-  build_rows (pd, brightness);
-  g_hash_table_destroy (brightness);
+  sync_monitors (pd, FALSE);
 
   gtk_widget_show_all (pd->popup);
   position_popup (pd);
 
-  gtk_grab_add (pd->popup);
-  pd->grabbed = TRUE;
+  {
+    GdkWindow *popup_window = gtk_widget_get_window (pd->popup);
+    GdkSeat *seat = gdk_display_get_default_seat (gtk_widget_get_display (pd->popup));
+    GdkGrabStatus status = GDK_GRAB_FAILED;
+
+    if (seat != NULL && popup_window != NULL)
+      status = gdk_seat_grab (seat, popup_window,
+                              GDK_SEAT_CAPABILITY_ALL_POINTING,
+                              TRUE, NULL, NULL, NULL, NULL);
+
+    if (status == GDK_GRAB_SUCCESS)
+      {
+        pd->seat_grabbed = TRUE;
+      }
+    else
+      {
+        gtk_grab_add (pd->popup);
+        pd->grabbed = TRUE;
+      }
+  }
+
   gtk_widget_grab_focus (pd->popup);
 
   if (!gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (pd->button)))
@@ -626,36 +807,70 @@ on_toggled (GtkToggleButton *button,
 }
 
 static gboolean
-window_is_inside (GdkWindow *window,
-                  GdkWindow *ancestor)
-{
-  while (window != NULL)
-    {
-      if (window == ancestor)
-        return TRUE;
-
-      window = gdk_window_get_parent (window);
-    }
-
-  return FALSE;
-}
-
-static gboolean
 on_popup_button_press (GtkWidget      *widget,
                        GdkEventButton *event,
                        gpointer        user_data)
 {
   PluginData *pd = user_data;
   GdkWindow *popup_window;
+  GtkAllocation alloc;
+  gint origin_x, origin_y;
+  gboolean inside;
 
   popup_window = gtk_widget_get_window (widget);
 
-  if (popup_window == NULL ||
-      !window_is_inside (event->window, popup_window))
+  if (popup_window == NULL)
     {
       hide_popup (pd);
       return TRUE;
     }
+
+  gdk_window_get_origin (popup_window, &origin_x, &origin_y);
+  gtk_widget_get_allocation (widget, &alloc);
+
+  inside = (event->x_root >= origin_x &&
+            event->x_root < origin_x + alloc.width &&
+            event->y_root >= origin_y &&
+            event->y_root < origin_y + alloc.height);
+
+  if (!inside)
+    {
+      hide_popup (pd);
+      return TRUE;
+    }
+
+  return FALSE;
+}
+
+static gboolean
+on_applet_button_press (GtkWidget      *widget,
+                        GdkEventButton *event,
+                        gpointer        user_data)
+{
+  PluginData *pd = user_data;
+
+  (void) widget;
+
+  if (event->button == 1 && gtk_widget_get_visible (pd->popup))
+    {
+      hide_popup (pd);
+      return TRUE;
+    }
+
+  return FALSE;
+}
+
+static gboolean
+on_popup_grab_broken (GtkWidget          *widget,
+                      GdkEventGrabBroken *event,
+                      gpointer            user_data)
+{
+  PluginData *pd = user_data;
+
+  (void) widget;
+  (void) event;
+
+  hide_popup (pd);
 
   return FALSE;
 }
@@ -704,6 +919,15 @@ plugin_data_free (gpointer data)
   PluginData *pd = data;
   guint i;
 
+  if (pd->sync_timeout != 0)
+    g_source_remove (pd->sync_timeout);
+
+  if (pd->startup_timer != 0)
+    g_source_remove (pd->startup_timer);
+
+  if (pd->display != NULL)
+    g_signal_handlers_disconnect_by_data (pd->display, pd);
+
   if (pd->popup != NULL)
     gtk_widget_destroy (pd->popup);
 
@@ -712,6 +936,9 @@ plugin_data_free (gpointer data)
 
   if (pd->persisted != NULL)
     g_hash_table_destroy (pd->persisted);
+
+  if (pd->known_monitors != NULL)
+    g_hash_table_destroy (pd->known_monitors);
 
   for (i = 0; i < G_N_ELEMENTS (pd->groups); i++)
     {
@@ -795,24 +1022,30 @@ brightness_construct (XfcePanelPlugin *plugin)
   gtk_container_set_border_width (GTK_CONTAINER (pd->content), 6);
   gtk_container_add (GTK_CONTAINER (frame), pd->content);
 
+  pd->known_monitors = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+  pd->display = gtk_widget_get_display (GTK_WIDGET (plugin));
+
   load_persisted (pd);
-  build_rows (pd, pd->persisted);
+  sync_monitors (pd, TRUE);
 
-  for (i = 0; i < pd->rows->len; i++)
-    {
-      MonitorRow *row = g_ptr_array_index (pd->rows, i);
-
-      apply_brightness (row, row->brightness);
-    }
+  pd->startup_timer = g_timeout_add (1000, startup_sync_cb, pd);
 
   g_object_set_data_full (G_OBJECT (plugin), "brightness-plugin-data", pd,
                           plugin_data_free);
 
+  g_signal_connect (pd->button, "button-press-event",
+                    G_CALLBACK (on_applet_button_press), pd);
   g_signal_connect (pd->button, "toggled", G_CALLBACK (on_toggled), pd);
   g_signal_connect (pd->popup, "button-press-event",
                     G_CALLBACK (on_popup_button_press), pd);
   g_signal_connect (pd->popup, "key-press-event",
                     G_CALLBACK (on_popup_key_press), pd);
+  g_signal_connect (pd->popup, "grab-broken-event",
+                    G_CALLBACK (on_popup_grab_broken), pd);
+  g_signal_connect (pd->display, "monitor-added",
+                    G_CALLBACK (on_display_monitor_changed), pd);
+  g_signal_connect (pd->display, "monitor-removed",
+                    G_CALLBACK (on_display_monitor_changed), pd);
   g_signal_connect (plugin, "size-changed", G_CALLBACK (on_size_changed), pd);
   g_signal_connect (plugin, "save", G_CALLBACK (on_plugin_save), pd);
   g_signal_connect (plugin, "destroy", G_CALLBACK (on_plugin_destroy), pd);
