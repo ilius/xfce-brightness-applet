@@ -1,0 +1,73 @@
+#!/bin/sh
+
+prefix=/usr
+libdir=
+
+usage()
+{
+  echo "Usage: ./configure [--prefix=PATH] [--libdir=PATH]"
+  echo
+  echo "Defaults:"
+  echo "  --prefix=/usr"
+  echo "  --libdir= (auto-detected from pkg-config for prefix=/usr)"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --prefix=*)
+      prefix=${1#*=}
+      shift
+      ;;
+    --prefix)
+      shift
+      if [ $# -eq 0 ]; then
+        echo "configure: --prefix requires an argument" >&2
+        exit 1
+      fi
+      prefix=$1
+      shift
+      ;;
+    --libdir=*)
+      libdir=${1#*=}
+      shift
+      ;;
+    --libdir)
+      shift
+      if [ $# -eq 0 ]; then
+        echo "configure: --libdir requires an argument" >&2
+        exit 1
+      fi
+      libdir=$1
+      shift
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "configure: unknown option '$1'" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+done
+
+{
+  echo "PREFIX := $prefix"
+
+  if [ -n "$libdir" ]; then
+    echo "LIBDIR := $libdir"
+  fi
+} > config.mk
+
+echo "configured prefix: $prefix"
+
+if [ -n "$libdir" ]; then
+  echo "configured libdir: $libdir"
+else
+  if [ "$prefix" = /usr ]; then
+    echo "configured libdir: auto-detected from pkg-config"
+  else
+    echo "configured libdir: $prefix/lib"
+  fi
+fi

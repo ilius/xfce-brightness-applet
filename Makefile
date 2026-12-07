@@ -3,6 +3,10 @@ TARGET    = lib$(PLUGIN).so
 SOURCE    = src/brightness-plugin.c
 PKGS      = libxfce4panel-2.0 gtk+-3.0 libxfce4util-1.0 x11 xrandr
 
+CTL_TARGET = xfce4-brightness-ctl
+CTL_SOURCE = src/xfce4-brightness-ctl.c
+CTL_PKGS   = glib-2.0 x11 xrandr
+
 BUILD_DIR   = build
 ICON_SIZE  ?= 28
 ICON_SVGS   = $(wildcard icons/*.svg)
@@ -15,13 +19,23 @@ CC        ?= gcc
 CFLAGS    += -O2 -Wall -Wextra -fPIC $(shell pkg-config --cflags $(PKGS))
 LIBS      = $(shell pkg-config --libs $(PKGS))
 
-PLUGIN_DIR = $(shell pkg-config --variable=libdir libxfce4panel-2.0)/xfce4/panel/plugins
-DESKTOP_DIR = $(shell pkg-config --variable=datarootdir libxfce4panel-2.0)/xfce4/panel/plugins
+-include config.mk
 
-all: $(TARGET)
+PREFIX ?= /usr
+PANEL_LIBDIR := $(shell pkg-config --variable=libdir libxfce4panel-2.0)
+LIBDIR ?= $(if $(filter /usr,$(PREFIX)),$(PANEL_LIBDIR),$(PREFIX)/lib)
+BINDIR ?= $(PREFIX)/bin
+PLUGIN_DIR = $(LIBDIR)/xfce4/panel/plugins
+DESKTOP_DIR = $(PREFIX)/share/xfce4/panel/plugins
+
+all: $(TARGET) $(CTL_TARGET)
 
 $(TARGET): $(SOURCE) $(RESOURCE_C)
 	$(CC) $(CFLAGS) -shared -o $@ $(SOURCE) $(RESOURCE_C) $(LIBS)
+
+$(CTL_TARGET): $(CTL_SOURCE)
+	$(CC) -O2 -Wall -Wextra -o $@ $< \
+		$(shell pkg-config --cflags --libs $(CTL_PKGS))
 
 $(SVG2PNG): tools/svg2png.c
 	@mkdir -p $(BUILD_DIR)
@@ -36,18 +50,21 @@ $(RESOURCE_C): $(RESOURCE_XML) $(ICON_PNGS)
 	glib-compile-resources --generate-source --c-name $(PLUGIN) \
 		--sourcedir=$(BUILD_DIR)/icons --target=$@ $(RESOURCE_XML)
 
-install: $(TARGET)
+install: $(TARGET) $(CTL_TARGET)
 	install -d $(DESTDIR)$(PLUGIN_DIR)
 	install -m 755 $(TARGET) $(DESTDIR)$(PLUGIN_DIR)/$(TARGET)
 	install -d $(DESTDIR)$(DESKTOP_DIR)
 	install -m 644 $(PLUGIN).desktop $(DESTDIR)$(DESKTOP_DIR)/$(PLUGIN).desktop
+	install -d $(DESTDIR)$(BINDIR)
+	install -m 755 $(CTL_TARGET) $(DESTDIR)$(BINDIR)/$(CTL_TARGET)
 
 uninstall:
 	rm -f $(DESTDIR)$(PLUGIN_DIR)/$(TARGET)
 	rm -f $(DESTDIR)$(DESKTOP_DIR)/$(PLUGIN).desktop
+	rm -f $(DESTDIR)$(BINDIR)/$(CTL_TARGET)
 
 clean:
 	rm -rf $(BUILD_DIR)
-	rm -f $(TARGET)
+	rm -f $(TARGET) $(CTL_TARGET)
 
 .PHONY: all install uninstall clean
