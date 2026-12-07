@@ -16,7 +16,7 @@ The primary monitor is always listed first.
 
 - One row per monitor, primary monitor first.
 - Per-row controls in order: `-5%`, `-1%`, brightness label, `+1%`, `+5%`.
-- Brightness range is **1% to 300%**.
+- Brightness range is configurable (default **10% to 300%**).
 - All columns are aligned across rows with `GtkSizeGroup`.
 - Monitor name is right-aligned; the percentage is centered.
 - Brightness is applied per monitor with:
@@ -97,24 +97,33 @@ Global configuration lives next to the state file:
 If the file is missing, it is created automatically with:
 
 ```toml
-min_brightness = 0.1
+min_brightness = 10
+max_brightness = 300
 ```
 
-`min_brightness` is a fraction, so the default `0.1` means 10%. Brightness is
-never applied or displayed below this minimum, even if a stored value or a
-button press would otherwise go lower. The value is read at startup, when the
+Both values are percentages. Brightness is never applied or displayed outside
+the `min_brightness`–`max_brightness` range, even if a stored value or a button
+press would otherwise go beyond it. The values are read at startup, when the
 popup opens, and once per second, so edits take effect without restarting the
 panel.
 
 Examples:
 
 ```toml
-min_brightness = 0.05   # 5%
-min_brightness = 0.2    # 20%
+min_brightness = 5     # 5%
+max_brightness = 150   # 150%
+min_brightness = 20    # 20%
+max_brightness = 400   # 400%
 ```
 
-Values are clamped to a valid range (at least 1% and no more than the 300%
-maximum).
+Valid values are between `5` and `1000`. A value outside that range is ignored
+and its default is used instead. Older versions of the applet used fractions
+(`0.1` = 10%); multiply old values by 100 when migrating.
+
+A warning dialog is shown the next time the applet or one of its buttons is
+clicked, explaining which value was ignored. The dialog is re-armed whenever
+`config.toml` is modified (detected via its mtime), so fixing an invalid value
+and then making it invalid again will show the warning again.
 
 ## Project layout
 

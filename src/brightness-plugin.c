@@ -15,10 +15,18 @@
 
 #include <string.h>
 
-#define BRIGHTNESS_MAX 300
-#define MIN_BRIGHTNESS_DEFAULT 0.1
+#define BRIGHTNESS_PERCENT_MAX 1000
+#define MIN_BRIGHTNESS_DEFAULT 10.0
+#define MAX_BRIGHTNESS_DEFAULT 300.0
+#define CONFIG_VALUE_MAX 1000.0
+#define CONFIG_VALUE_MIN 5.0
 
 static gint min_brightness_percent = 10;
+static gint max_brightness_percent = 300;
+static gchar *config_warning = NULL;
+static gboolean config_warning_shown = FALSE;
+static gint64 config_mtime = 0;
+static gboolean config_mtime_valid = FALSE;
 
 typedef struct
 {
@@ -70,6 +78,7 @@ static void position_popup (PluginData *pd);
 static void save_persisted (PluginData *pd);
 static gboolean reload_shared (PluginData *pd);
 static void load_config (void);
+static void maybe_warn_config (PluginData *pd);
 
 static void
 monitor_info_free (gpointer data)
@@ -286,7 +295,7 @@ apply_brightness (const gchar *name,
   gchar *path;
   const gchar *argv[6];
 
-  value = CLAMP (value, min_brightness_percent, BRIGHTNESS_MAX);
+  value = CLAMP (value, min_brightness_percent, max_brightness_percent);
 
   brightness = g_strdup_printf ("%.2f", value / 100.0);
   path = g_find_program_in_path ("xrandr");
@@ -317,7 +326,7 @@ set_brightness (PluginData *pd,
 {
   gchar *text;
 
-  value = CLAMP (value, min_brightness_percent, BRIGHTNESS_MAX);
+  value = CLAMP (value, min_brightness_percent, max_brightness_percent);
 
   if (value == row->brightness)
     return;
@@ -342,6 +351,7 @@ on_step_clicked (GtkButton *button,
 
   (void) button;
 
+  maybe_warn_config (step->pd);
   set_brightness (step->pd, step->row, step->row->brightness + step->delta);
 }
 
@@ -429,7 +439,7 @@ build_rows (PluginData *pd,
       row->name = g_strdup (mon->name);
       stored = g_hash_table_lookup (brightness, row->name);
       row->brightness = stored != NULL ? GPOINTER_TO_INT (stored) : 100;
-      row->brightness = CLAMP (row->brightness, min_brightness_percent, BRIGHTNESS_MAX);
+      row->brightness = CLAMP (row->brightness, min_brightness_percent, max_brightness_percent);
 
       hbox = gtk_box_new (GTK_ORIENTATION_HORIZONTAL, 2);
 
@@ -458,7 +468,7 @@ build_rows (PluginData *pd,
       gtk_label_set_text (GTK_LABEL (row->label), text);
       g_free (text);
       gtk_label_set_xalign (GTK_LABEL (row->label), 0.5);
-      gtk_label_set_width_chars (GTK_LABEL (row->label), 4);
+      gtk_label_set_width_chars (GTK_LABEL (row->label), 5);
       gtk_box_pack_start (GTK_BOX (hbox), row->label, TRUE, TRUE, 0);
       gtk_size_group_add_widget (pd->groups[3], row->label);
 
@@ -668,14 +678,64 @@ config_file_path (void)
   return path;
 }
 
+static gint
+config_min_to_percent (gdouble value)
+{
+  gint rounded = (gint) value;
+
+  if ((gdouble) rounded < value)
+    rounded++;
+
+  return CLAMP (rounded, 1, BRIGHTNESS_PERCENT_MAX);
+}
+
+static gint
+config_max_to_percent (gdouble value)
+{
+  return CLAMP ((gint) value, 1, BRIGHTNESS_PERCENT_MAX);
+}
+
+static gint64
+config_file_mtime (const gchar *path)
+{
+  GStatBuf st;
+
+  if (g_stat (path, &st) != 0)
+    return 0;
+
+#if defined(__linux__)
+  return (gint64) st.st_mtim.tv_sec * 1000000LL +
+         (gint64) (st.st_mtim.tv_nsec / 1000);
+#else
+  return (gint64) st.st_mtime * 1000000LL;
+#endif
+}
+
 static void
 load_config (void)
 {
   gchar *path;
   gchar *contents = NULL;
-  gdouble value = MIN_BRIGHTNESS_DEFAULT;
+  gdouble min_value = MIN_BRIGHTNESS_DEFAULT;
+  gdouble max_value = MAX_BRIGHTNESS_DEFAULT;
+  gdouble invalid_min = 0.0;
+  gdouble invalid_max = 0.0;
+  gboolean min_invalid = FALSE;
+  gboolean max_invalid = FALSE;
+  gboolean modified = FALSE;
+  gint64 mtime;
 
   path = config_file_path ();
+
+  mtime = config_file_mtime (path);
+
+  if (!config_mtime_valid || mtime != config_mtime)
+    {
+      modified = TRUE;
+      config_mtime = mtime;
+      config_mtime_valid = TRUE;
+      config_warning_shown = FALSE;
+    }
 
   if (g_file_get_contents (path, &contents, NULL, NULL))
     {
@@ -687,6 +747,9 @@ load_config (void)
           gchar *line = g_strstrip (lines[i]);
           gchar *comment;
           gchar *equals;
+          gchar *key;
+          gchar *value_string;
+          gdouble parsed;
 
           if (*line == '\0' || *line == '#')
             continue;
@@ -702,13 +765,33 @@ load_config (void)
             continue;
 
           *equals = '\0';
+          key = g_strstrip (line);
+          value_string = g_strstrip (equals + 1);
+          parsed = g_ascii_strtod (value_string, NULL);
 
-          if (g_strcmp0 (g_strstrip (line), "min_brightness") == 0)
+          if (g_strcmp0 (key, "min_brightness") == 0)
             {
-              gdouble parsed = g_ascii_strtod (g_strstrip (equals + 1), NULL);
-
-              if (parsed > 0.0)
-                value = parsed;
+              if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+                {
+                  min_invalid = TRUE;
+                  invalid_min = parsed;
+                }
+              else
+                {
+                  min_value = parsed;
+                }
+            }
+          else if (g_strcmp0 (key, "max_brightness") == 0)
+            {
+              if (parsed > CONFIG_VALUE_MAX || parsed < CONFIG_VALUE_MIN)
+                {
+                  max_invalid = TRUE;
+                  invalid_max = parsed;
+                }
+              else
+                {
+                  max_value = parsed;
+                }
             }
         }
 
@@ -717,20 +800,108 @@ load_config (void)
     }
   else
     {
-      g_file_set_contents (path, "min_brightness = 0.1\n", -1, NULL);
+      g_file_set_contents (path,
+                           "min_brightness = 10\nmax_brightness = 300\n",
+                           -1, NULL);
+      config_mtime = config_file_mtime (path);
     }
 
-  {
-    gdouble percent = value * 100.0;
-    gint rounded = (gint) percent;
+  min_brightness_percent = config_min_to_percent (min_value);
+  max_brightness_percent = config_max_to_percent (max_value);
 
-    if (percent > (gdouble) rounded)
-      rounded++;
+  if (max_brightness_percent < min_brightness_percent)
+    max_brightness_percent = min_brightness_percent;
 
-    min_brightness_percent = CLAMP (rounded, 1, BRIGHTNESS_MAX);
-  }
+  if (min_invalid || max_invalid)
+    {
+      GString *warning;
+
+      warning = g_string_new ("The following configuration values are "
+                              "outside the allowed range and were ignored:\n");
+
+      if (min_invalid)
+        g_string_append_printf (
+          warning,
+          "\n  min_brightness = %g (must be between 5 and 1000)",
+          invalid_min);
+
+      if (max_invalid)
+        g_string_append_printf (
+          warning,
+          "\n  max_brightness = %g (must be between 5 and 1000)",
+          invalid_max);
+
+      g_string_append (warning, "\n\nDefault values are used instead.");
+
+      g_free (config_warning);
+      config_warning = g_string_free (warning, FALSE);
+
+      if (modified)
+        config_warning_shown = FALSE;
+    }
+  else
+    {
+      g_clear_pointer (&config_warning, g_free);
+      config_warning_shown = FALSE;
+    }
 
   g_free (path);
+}
+
+typedef struct
+{
+  gchar     *message;
+  GtkWidget *button;
+}
+ConfigWarning;
+
+static gboolean
+show_config_warning_cb (gpointer data)
+{
+  ConfigWarning *warning = data;
+  GtkWidget *toplevel;
+  GtkWidget *dialog;
+  GtkWindow *parent = NULL;
+
+  toplevel = gtk_widget_get_toplevel (warning->button);
+
+  if (toplevel != NULL && GTK_IS_WINDOW (toplevel))
+    parent = GTK_WINDOW (toplevel);
+
+  dialog = gtk_message_dialog_new (parent,
+                                   GTK_DIALOG_MODAL |
+                                   GTK_DIALOG_DESTROY_WITH_PARENT,
+                                   GTK_MESSAGE_WARNING,
+                                   GTK_BUTTONS_OK,
+                                   "%s", warning->message);
+  gtk_window_set_title (GTK_WINDOW (dialog), "Brightness configuration");
+  gtk_dialog_run (GTK_DIALOG (dialog));
+  gtk_widget_destroy (dialog);
+
+  g_object_unref (warning->button);
+  g_free (warning->message);
+  g_free (warning);
+
+  return G_SOURCE_REMOVE;
+}
+
+static void
+maybe_warn_config (PluginData *pd)
+{
+  ConfigWarning *warning;
+
+  load_config ();
+
+  if (config_warning == NULL || config_warning_shown)
+    return;
+
+  config_warning_shown = TRUE;
+
+  warning = g_new0 (ConfigWarning, 1);
+  warning->message = g_strdup (config_warning);
+  warning->button = g_object_ref (pd->button);
+
+  g_idle_add (show_config_warning_cb, warning);
 }
 
 static gboolean
@@ -985,6 +1156,8 @@ on_toggled (GtkToggleButton *button,
   if (pd->syncing)
     return;
 
+  maybe_warn_config (pd);
+
   if (gtk_toggle_button_get_active (button))
     show_popup (pd);
   else
@@ -1036,10 +1209,15 @@ on_applet_button_press (GtkWidget      *widget,
 
   (void) widget;
 
-  if (event->button == 1 && gtk_widget_get_visible (pd->popup))
+  if (event->button == 1)
     {
-      hide_popup (pd);
-      return TRUE;
+      maybe_warn_config (pd);
+
+      if (gtk_widget_get_visible (pd->popup))
+        {
+          hide_popup (pd);
+          return TRUE;
+        }
     }
 
   return FALSE;
