@@ -5,6 +5,8 @@
 #include <X11/extensions/Xrandr.h>
 
 #include <string.h>
+#include <signal.h>
+#include <unistd.h>
 
 #define BRIGHTNESS_PERCENT_MAX 1000
 #define MIN_BRIGHTNESS_DEFAULT 10.0
@@ -30,6 +32,7 @@ static GHashTable *monitor_increments = NULL;
 static GHashTable *config_sections = NULL;
 static gint default_small_increment = 1;
 static gint default_big_increment = 5;
+static gboolean wayland_backend = FALSE;
 
 static void
 monitor_free (gpointer data)
@@ -294,6 +297,15 @@ load_config (gint *min_percent,
   *min_percent = config_min_to_percent (min_value);
   *max_percent = config_max_to_percent (max_value);
 
+  if (wayland_backend)
+    {
+      if (*min_percent > 100)
+        *min_percent = 100;
+
+      if (*max_percent > 100)
+        *max_percent = 100;
+    }
+
   if (*max_percent < *min_percent)
     *max_percent = *min_percent;
 
@@ -434,6 +446,17 @@ detect_monitors (void)
   Display *display;
 
   monitors = g_ptr_array_new_with_free_func (monitor_free);
+
+  if (wayland_backend)
+    {
+      Monitor *monitor = g_new0 (Monitor, 1);
+
+      monitor->name = g_strdup ("Display");
+      g_ptr_array_add (monitors, monitor);
+
+      return monitors;
+    }
+
   display = XOpenDisplay (NULL);
 
   if (display == NULL)
@@ -496,10 +519,155 @@ detect_monitors (void)
 }
 
 static gboolean
+pid_is_running (GPid pid)
+{
+  return pid > 0 && kill (pid, 0) == 0;
+}
+
+static gboolean
+pid_is_wl_gammactl (GPid pid)
+{
+  gchar *path;
+  gchar *contents = NULL;
+  gboolean match;
+
+  if (!pid_is_running (pid))
+    return FALSE;
+
+  path = g_strdup_printf ("/proc/%d/comm", (gint) pid);
+  match = (g_file_get_contents (path, &contents, NULL, NULL) &&
+           contents != NULL &&
+           g_str_has_prefix (contents, "wl-gammactl"));
+
+  g_free (contents);
+  g_free (path);
+
+  return match;
+}
+
+static gboolean
+detect_wayland_backend (void)
+{
+  const gchar *session;
+  const gchar *wayland_display;
+  gchar *tool;
+  gboolean wayland = FALSE;
+
+  session = g_getenv ("XDG_SESSION_TYPE");
+  wayland_display = g_getenv ("WAYLAND_DISPLAY");
+
+  if ((session != NULL && g_ascii_strcasecmp (session, "wayland") == 0) ||
+      (wayland_display != NULL && *wayland_display != '\0'))
+    wayland = TRUE;
+
+  if (!wayland)
+    return FALSE;
+
+  tool = g_find_program_in_path ("wl-gammactl");
+
+  if (tool == NULL)
+    return FALSE;
+
+  g_free (tool);
+  return TRUE;
+}
+
+static gboolean
+wayland_gamma_apply (gint value)
+{
+  gchar *dir;
+  gchar *pid_path;
+  gchar *contents = NULL;
+  GPid old_pid = 0;
+  gint old_value = -1;
+  gchar *brightness;
+  gchar *argv[8];
+  GPid new_pid = 0;
+  GError *error = NULL;
+  gboolean success;
+  gint i;
+
+  dir = config_dir ();
+  pid_path = g_build_filename (dir, "wayland-gamma.pid", NULL);
+
+  if (g_file_get_contents (pid_path, &contents, NULL, NULL))
+    {
+      gchar **parts = g_strsplit (contents, " ", 2);
+
+      if (parts[0] != NULL && *parts[0] != '\0')
+        old_pid = (GPid) g_ascii_strtoll (parts[0], NULL, 10);
+
+      if (parts[1] != NULL && *parts[1] != '\0')
+        old_value = (gint) g_ascii_strtoll (parts[1], NULL, 10);
+
+      g_strfreev (parts);
+      g_free (contents);
+    }
+
+  if (pid_is_wl_gammactl (old_pid))
+    {
+      if (old_value == value)
+        {
+          g_free (pid_path);
+          g_free (dir);
+          return TRUE;
+        }
+
+      kill (old_pid, SIGTERM);
+
+      for (i = 0; i < 50 && pid_is_running (old_pid); i++)
+        g_usleep (10000);
+
+      if (pid_is_running (old_pid))
+        kill (old_pid, SIGKILL);
+    }
+
+  brightness = g_strdup_printf ("%.3f", value / 100.0);
+
+  argv[0] = "wl-gammactl";
+  argv[1] = "-c";
+  argv[2] = "1";
+  argv[3] = "-b";
+  argv[4] = brightness;
+  argv[5] = "-g";
+  argv[6] = "1";
+  argv[7] = NULL;
+
+  success = g_spawn_async (NULL, argv, NULL,
+                           G_SPAWN_SEARCH_PATH |
+                           G_SPAWN_STDOUT_TO_DEV_NULL |
+                           G_SPAWN_STDERR_TO_DEV_NULL,
+                           NULL, NULL, &new_pid, &error);
+
+  if (success)
+    {
+      gchar *line = g_strdup_printf ("%d %d\n", (gint) new_pid, value);
+
+      g_file_set_contents (pid_path, line, -1, NULL);
+      g_free (line);
+    }
+  else
+    {
+      g_printerr ("xfce4-brightness-ctl: failed to launch wl-gammactl: %s\n",
+                  error != NULL ? error->message : "unknown error");
+      g_clear_error (&error);
+    }
+
+  g_free (brightness);
+  g_free (pid_path);
+  g_free (dir);
+
+  return success;
+}
+
+static gboolean
 apply_brightness (const gchar *name,
                   gint         value)
 {
   gchar *brightness;
+
+  if (wayland_backend)
+    return wayland_gamma_apply (value);
   gchar *argv[6];
   gint exit_status = 0;
   gboolean success;
@@ -601,6 +769,7 @@ main (int argc, char **argv)
   if (argc >= 3)
     monitor_name = argv[2];
 
+  wayland_backend = detect_wayland_backend ();
   ensure_config_file ();
   load_config (&min_percent, &max_percent);
   state = load_state ();

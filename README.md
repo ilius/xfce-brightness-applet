@@ -36,6 +36,7 @@ The primary monitor is always listed first.
   example one on each monitor) no longer makes them fight over brightness.
 - Brightness is re-applied when a monitor is connected or enabled, and during
   the first minute after login, so hot-plugged displays get the stored value.
+- Supports X11 via xrandr and Wayland/wlroots via `wl-gammactl`.
 - Text-free PNG icons are generated from SVG sources at build time and embedded
   into the plugin binary.
 
@@ -156,6 +157,27 @@ clicked, explaining which value was ignored. The dialog is re-armed whenever
 `config.toml` is modified (detected via its mtime), so fixing an invalid value
 and then making it invalid again will show the warning again.
 
+## Wayland support
+
+On a Wayland session, the applet uses `wl-gammactl` (wlr-gamma-control) when it
+is available. This is intended for wlroots-based compositors such as sway and
+labwc.
+
+- A single **Display** row is shown, because `wl-gammactl` applies its gamma
+  table to all outputs, not per monitor.
+- Brightness is applied by launching `wl-gammactl -c 1 -b <value> -g 1`; the
+  process is kept alive because the gamma setting is tied to the client
+  connection. On changes, the previous instance is terminated and a new one is
+  started. The PID and last value are stored in
+  `~/.config/xfce4/brightness-applet/wayland-gamma.pid` so applet instances and
+  the CLI reuse the same process instead of accumulating them.
+- Because `wl-gammactl` saturates the gamma table at 1.0, the effective maximum
+  brightness on Wayland is 100%.
+- If `wl-gammactl` is not installed, or the session is not Wayland, the X11
+  xrandr backend is used.
+
+The CLI follows the same logic and uses the same `Display` state entry.
+
 ## Command-line helper (keyboard shortcuts)
 
 `xfce4-brightness-ctl` performs the same four actions as the popup buttons. If no
@@ -228,7 +250,8 @@ Build dependencies (Debian/Ubuntu package names):
 Runtime dependencies:
 
 - Xfce4 panel (`libxfce4panel-2.0`)
-- `xrandr` (from `x11-xserver-utils`)
+- `xrandr` (from `x11-xserver-utils`) for the X11 backend
+- `wl-gammactl` for the Wayland backend on wlroots compositors (optional)
 - An SVG-capable GdkPixbuf loader at build time (usually `librsvg2-common`)
 
 The plugin uses libXrandr directly to enumerate monitors. This avoids spawning
