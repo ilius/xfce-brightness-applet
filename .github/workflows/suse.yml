@@ -24,8 +24,8 @@ jobs:
           zypper modifyrepo --disable repo-update || true
           zypper --non-interactive refresh
           zypper --non-interactive install -y \
-            gcc make pkg-config rpm-build git-core desktop-file-utils \
-            libxfce4panel-devel gtk3-devel libxfce4util-devel \
+            gcc make pkgconf-pkg-config rpm-build git-core desktop-file-utils \
+            xfce4-panel-devel gtk3-devel libxfce4util-devel \
             libX11-devel libXrandr-devel gdk-pixbuf-devel glib2-devel \
             glib2-tools gdk-pixbuf-loader-rsvg
 

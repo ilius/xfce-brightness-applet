@@ -26,8 +26,8 @@ Summary:        Brightness applet for the Xfce4 panel
 License:        GPL-3.0-or-later
 BuildRequires:  gcc
 BuildRequires:  make
-BuildRequires:  pkg-config
-BuildRequires:  libxfce4panel-devel
+BuildRequires:  pkgconf-pkg-config
+BuildRequires:  xfce4-panel-devel
 BuildRequires:  gtk3-devel
 BuildRequires:  libxfce4util-devel
 BuildRequires:  libX11-devel
