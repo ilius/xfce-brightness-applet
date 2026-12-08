@@ -68,7 +68,7 @@ Run this after editing C files.
 
 Do not create the config file or monitor sections during startup, polling or
 popup opening. They are created only when a popup action button, `Reset all`,
-`Open config`, or a CLI action is used (`ensure_config()` / `ensure_config_file()`).
+`Settings`, or a CLI action is used (`ensure_config()` / `ensure_config_file()`).
 
 ## Backend notes
 

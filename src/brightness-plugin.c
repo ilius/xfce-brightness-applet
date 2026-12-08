@@ -3,7 +3,7 @@
  *
  * The applet shows one row per monitor. Each row has -big, -small, +small and
  * +big buttons whose increments come from config.toml, plus a percentage
- * label. A final row provides Reset all and Open config.
+ * label. A final row provides Reset all and Settings.
  *
  * Brightness is persisted in a shared GKeyFile so multiple applet instances
  * agree on the same values. User configuration is loaded from config.toml and
@@ -710,7 +710,7 @@ static void order_monitors_for_display(PluginData *pd, GPtrArray *monitors) {
 	}
 }
 
-/* Build the bottom/top action bar with Reset all and Open config. */
+/* Build the bottom/top action bar with Reset all and Settings. */
 static GtkWidget *create_action_row(PluginData *pd) {
 	GtkWidget *actions;
 	GtkWidget *reset_button;
@@ -722,7 +722,7 @@ static GtkWidget *create_action_row(PluginData *pd) {
 	gtk_box_set_homogeneous(GTK_BOX(actions), TRUE);
 
 	reset_button = gtk_button_new_with_label("Reset all");
-	config_button = gtk_button_new_with_label("Open config");
+	config_button = gtk_button_new_with_label("Settings");
 
 	gtk_box_pack_start(GTK_BOX(actions), reset_button, TRUE, TRUE, 0);
 	gtk_box_pack_start(GTK_BOX(actions), config_button, TRUE, TRUE, 0);

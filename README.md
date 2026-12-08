@@ -20,7 +20,7 @@ The primary monitor is always listed first.
   brightness label, `+small_increment`, `+big_increment`.
 - A final full-width row has two equal-width buttons: **Reset all** (sets each
   monitor to its `default_brightness`, clamped to the configured range) and
-  **Open config** (opens `config.toml` in the default editor).
+  **Settings** (opens `config.toml` in the default editor).
 - Brightness range is configurable (default **10% to 300%**).
 - All columns are aligned across rows with `GtkSizeGroup`.
 - Monitor name is right-aligned; the percentage is centered.
@@ -102,7 +102,7 @@ Global configuration lives next to the state file:
 ```
 
 The file is not created until needed. When you click one of the popup buttons,
-**Reset all**, **Open config**, or run an `xfce4-brightness-ctl` action, a
+**Reset all**, **Settings**, or run an `xfce4-brightness-ctl` action, a
 missing file is created with:
 
 ```toml
