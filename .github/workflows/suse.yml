@@ -13,11 +13,6 @@ jobs:
       image: opensuse/tumbleweed
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
       - name: Prepare repositories and install build dependencies
         run: |
           zypper modifyrepo --disable repo-non-oss || true
@@ -28,6 +23,11 @@ jobs:
             xfce4-panel-devel libxfce4ui-devel gtk3-devel libxfce4util-devel \
             libX11-devel libXrandr-devel gdk-pixbuf-devel glib2-devel \
             glib2-tools gdk-pixbuf-loader-rsvg
+
+      - name: Checkout
+        run: |
+          git clone --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" .
+          git checkout "${GITHUB_SHA}"
 
       - name: Build package
         run: |
