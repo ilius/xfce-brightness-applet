@@ -13,17 +13,17 @@ jobs:
       image: fedora:latest
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
       - name: Install build dependencies
         run: |
           dnf install --assumeyes \
             gcc make pkgconf-pkg-config rpm-build git-core ca-certificates desktop-file-utils \
             xfce4-panel-devel libxfce4ui-devel gtk3-devel libxfce4util-devel \
             libX11-devel libXrandr-devel gdk-pixbuf2-devel glib2-devel librsvg2
-
-      - name: Checkout
-        run: |
-          git clone --no-tags "https://github.com/${GITHUB_REPOSITORY}.git" .
-          git checkout "${GITHUB_SHA}"
 
       - name: Build package
         run: |
