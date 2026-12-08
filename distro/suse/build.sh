@@ -28,6 +28,7 @@ BuildRequires:  gcc
 BuildRequires:  make
 BuildRequires:  pkgconf-pkg-config
 BuildRequires:  xfce4-panel-devel
+BuildRequires:  libxfce4ui-devel
 BuildRequires:  gtk3-devel
 BuildRequires:  libxfce4util-devel
 BuildRequires:  libX11-devel

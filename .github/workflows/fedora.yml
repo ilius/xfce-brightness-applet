@@ -21,8 +21,8 @@ jobs:
       - name: Install build dependencies
         run: |
           dnf install --assumeyes \
-            gcc make pkgconf-pkg-config rpm-build git-core desktop-file-utils \
-            xfce4-panel-devel gtk3-devel libxfce4util-devel \
+            gcc make pkgconf-pkg-config rpm-build git-core ca-certificates desktop-file-utils \
+            xfce4-panel-devel libxfce4ui-devel gtk3-devel libxfce4util-devel \
             libX11-devel libXrandr-devel gdk-pixbuf2-devel glib2-devel librsvg2
 
       - name: Build package
