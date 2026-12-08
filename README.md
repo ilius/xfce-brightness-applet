@@ -24,18 +24,17 @@ The primary monitor is always listed first.
 - Brightness range is configurable (default **10% to 300%**).
 - All columns are aligned across rows with `GtkSizeGroup`.
 - Monitor name is right-aligned; the percentage is centered.
-- Brightness is applied per monitor with:
-
-  ```sh
-  xrandr --output <monitor> --brightness <value>
-  ```
+- On X11, brightness is applied by setting the monitor's CRTC gamma ramp
+  directly through XRandR (falling back to `xrandr --output <monitor>
+  --brightness <value>` if needed).
 
 - Values above 100% are allowed, but results depend on the driver (colours may
   clip at very high values).
 - Settings are shared between all applet instances, so having two applets (for
   example one on each monitor) no longer makes them fight over brightness.
-- Brightness is re-applied when a monitor is connected or enabled, and during
-  the first minute after login, so hot-plugged displays get the stored value.
+- Brightness is re-applied when a monitor is connected or enabled, and checked
+  once per second so it survives gamma resets after wake-up, login or mode
+  changes.
 - Supports X11 via xrandr and Wayland/wlroots via `wl-gammactl`.
 - Text-free PNG icons are generated from SVG sources at build time and embedded
   into the plugin binary.
@@ -368,9 +367,12 @@ the `VERSION` file.
 - Monitors are discovered through XRandR (`XRRGetMonitors`), with a fallback to
   parsing `xrandr` output if the fast path is unavailable.
 - GDK `monitor-added` and `monitor-removed` signals trigger a refresh.
-- For the first 60 seconds after the plugin starts, brightness is re-applied
-  once per second. This covers slow X server/monitor bring-up during login.
-- After that, stored brightness is applied only to newly detected monitors.
+- Once per second the plugin compares the monitor gamma against the stored
+  brightness and restores it if the X server reset it (for example after
+  wake-up, login or a mode change). On X11 the gamma ramp is written in-process
+  through XRandR, so this check is cheap and does not spawn `xrandr` each time.
+- On Wayland the same check keeps a working `wl-gammactl` instance alive for the
+  stored brightness, restarting it if it disappeared.
 - Because state is shared, two applets applying the same values cannot cause
   brightness to oscillate.
 
