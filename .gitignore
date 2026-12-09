@@ -1,4 +1,5 @@
 libbrightness.so
 xfce4-brightness-ctl
 config.mk
+build/
 dist/
